@@ -1,0 +1,36 @@
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "instagram-reels-parser"
+version = "0.1.0"
+description = "Отбор роликов из персональной ленты Reels"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.scripts]
+reels = "reels.runtime.cli:main"
+
+[dependency-groups]
+dev = [
+    "mypy>=2,<3",
+    "ruff>=0.15,<1",
+]
+
+[tool.uv.build-backend]
+module-name = "reels"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests"]
