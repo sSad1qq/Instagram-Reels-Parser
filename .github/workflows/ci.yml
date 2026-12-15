@@ -1,0 +1,40 @@
+name: Проверка Python-пакета
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.7"
+          python-version: ${{ matrix.python }}
+          enable-cache: false
+      - name: Подготовить Python
+        run: uv python install
+      - name: Собрать и установить пакет без сети
+        run: |
+          uv build --offline --no-cache
+          uv venv --offline
+          uv pip install --offline --no-cache --no-index dist/*.whl
+      - name: Проверить установленный пакет без секретов и dev-зависимостей
+        run: |
+          env -i .venv/bin/reels demo
+          env -i .venv/bin/python -I -m unittest discover -s tests -v
+      - name: Проверить зависимости, оформление и типы
+        run: |
+          uv sync --locked
+          .venv/bin/ruff format --check .
+          .venv/bin/ruff check .
+          .venv/bin/mypy

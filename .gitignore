@@ -1,0 +1,21 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+.DS_Store
+
+# Локальные настройки, профили и данные сеансов
+.env
+.env.*
+!.env.example
+.auth/
+auth.json
+storage_state*.json
+cookies*.json
+*.sqlite*
+*.db
+data/
