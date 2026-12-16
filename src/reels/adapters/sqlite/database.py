@@ -1,0 +1,65 @@
+"""Подключение и последовательное обновление локальной схемы."""
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from importlib.resources import files
+from pathlib import Path
+
+_APPLICATION_ID = 0x5245454C  # REEL
+_MIGRATIONS = ("001_storage.sql",)
+SCHEMA_VERSION = len(_MIGRATIONS)
+_TABLES = {"publications", "shows", "show_authors", "measurements", "detail_checks"}
+
+
+@contextmanager
+def transaction(db: sqlite3.Connection) -> Iterator[None]:
+    """Запись показа может быть частью общей транзакции сборщика."""
+    nested = db.in_transaction
+    db.execute("SAVEPOINT reels_write" if nested else "BEGIN IMMEDIATE")
+    try:
+        yield
+        db.execute("RELEASE reels_write" if nested else "COMMIT")
+    except BaseException:
+        if db.in_transaction:
+            if nested:
+                db.execute("ROLLBACK TO reels_write")
+                db.execute("RELEASE reels_write")
+            else:
+                db.execute("ROLLBACK")
+        raise
+
+
+def _migrate(db: sqlite3.Connection) -> None:
+    with transaction(db):
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        app_id = db.execute("PRAGMA application_id").fetchone()[0]
+        if version == 0:
+            if app_id or db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+                raise ValueError("Для новой базы Reels нужен пустой файл")
+            db.execute(f"PRAGMA application_id = {_APPLICATION_ID}")
+        elif app_id != _APPLICATION_ID:
+            raise ValueError("Файл не является базой Reels")
+        elif not 1 <= version <= SCHEMA_VERSION:
+            raise ValueError(f"Неподдерживаемая версия базы Reels — {version}")
+        for number, name in enumerate(_MIGRATIONS[version:], version + 1):
+            db.executescript(files(__package__).joinpath(name).read_text(encoding="utf-8"))
+            db.execute(f"PRAGMA user_version = {number}")
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if not _TABLES <= tables:
+            raise ValueError("В базе Reels отсутствуют обязательные таблицы")
+
+
+@contextmanager
+def open_database(path: Path) -> Iterator[sqlite3.Connection]:
+    """Один процесс открывает своё подключение. Ожидание занятой БД ограничено."""
+    try:
+        path.touch(mode=0o600, exist_ok=False)
+    except FileExistsError:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Для базы Reels нужен обычный файл без символической ссылки") from None
+    with closing(sqlite3.connect(path, timeout=3.0, autocommit=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys = ON")
+        _migrate(db)
+        yield db
