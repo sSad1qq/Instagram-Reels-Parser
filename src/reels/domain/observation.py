@@ -38,6 +38,8 @@ class Observation:
     views: Metric | None = None
     likes: Metric | None = None
     comments: Metric | None = None
+    reposts: Metric | None = None
+    shares: Metric | None = None
 
     @property
     def key(self) -> tuple[str, int]:
@@ -57,6 +59,6 @@ class Observation:
             raise ValueError("Нужна исходная ссылка на публикацию")
         if not isinstance(self.authors, tuple) or not all(map(_has_text, self.authors)):
             raise ValueError("Ожидается кортеж непустых имён авторов")
-        for metric in (self.views, self.likes, self.comments):
+        for metric in (self.views, self.likes, self.comments, self.reposts, self.shares):
             if metric is not None and not isinstance(metric, Metric):
                 raise ValueError("Счётчик должен быть объектом Metric или отсутствовать")

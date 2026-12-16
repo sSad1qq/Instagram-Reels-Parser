@@ -1,0 +1,37 @@
+{
+  "shows": 50,
+  "skipped": 0,
+  "reasons": {},
+  "unreviewed": 0,
+  "correct": 50,
+  "wrong": 0,
+  "matching_passed": true,
+  "restart_ok": true,
+  "metrics": {
+    "views": {
+      "exact": 0,
+      "rounded": 0,
+      "missing": 50
+    },
+    "likes": {
+      "exact": 2,
+      "rounded": 48,
+      "missing": 0
+    },
+    "comments": {
+      "exact": 27,
+      "rounded": 23,
+      "missing": 0
+    }
+  },
+  "captions": 48,
+  "publication_dates": 0,
+  "media_checked": 50,
+  "playing": 50,
+  "different_frames": 50,
+  "frames_unknown": 0,
+  "audio": {
+    "decoded": 50
+  },
+  "status": "завершено"
+}
