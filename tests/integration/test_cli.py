@@ -8,6 +8,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from reels.adapters.sqlite.database import open_database
+from reels.adapters.sqlite.storage import save_sample
+from reels.adapters.synthetic import synthetic_observation
+from reels.application.probe import Sample
 from reels.runtime.cli import main
 
 
@@ -76,6 +80,70 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertEqual(result.stdout, b"")
                 self.assertEqual(list(Path(workdir).iterdir()), [])
+
+    def test_storage_demo_is_isolated_from_permanent_database(self) -> None:
+        with TemporaryDirectory() as workdir:
+            root = Path(workdir) / "data"
+
+            def storage(action: str) -> dict[str, object]:
+                result = subprocess.run(
+                    [sys.executable, "-I", "-m", "reels", "storage", action],
+                    env={"REELS_HOME": str(root)},
+                    cwd=workdir,
+                    check=True,
+                    capture_output=True,
+                    encoding="utf-8",
+                    timeout=10,
+                )
+                self.assertEqual(result.stderr, "")
+                data: dict[str, object] = json.loads(result.stdout)
+                return data
+
+            demo = storage("demo")
+            self.assertFalse(root.exists())
+            self.assertEqual(demo["publications"], 1)
+            self.assertEqual(demo["shows"], 2)
+            self.assertEqual(demo["authors"], ["demo_author", "demo_coauthor"])
+            self.assertEqual(demo["replay"], "unchanged")
+            rows = demo["history"]
+            assert isinstance(rows, list)
+            self.assertIsNone(rows[0]["likes"])
+            self.assertEqual(rows[0]["comments"], 0)
+            self.assertEqual([row["views_source"] for row in rows], ["feed", "profile"])
+            self.assertNotEqual(rows[1]["observed_at"], rows[1]["views_at"])
+
+            empty = storage("init")
+            self.assertEqual(empty["schema_version"], 1)
+            self.assertEqual(empty["shows"], 0)
+            database = root / "reels.sqlite3"
+            self.assertEqual(list(root.iterdir()), [database])
+            with open_database(database) as db:
+                obs = synthetic_observation()
+                save_sample(db, obs.session_id, Sample(1, obs, None))
+            self.assertEqual(storage("demo"), demo)
+            self.assertEqual(storage("init")["shows"], 1)
+
+    def test_storage_init_refuses_repository_and_foreign_file(self) -> None:
+        with TemporaryDirectory() as workdir:
+            root = Path(workdir)
+            repo = root / "repo"
+            (repo / ".git").mkdir(parents=True)
+            database = root / "reels.sqlite3"
+            database.write_bytes(b"not a database")
+            for path in (root, repo / "local", Path("relative")):
+                result = subprocess.run(
+                    [sys.executable, "-I", "-m", "reels", "storage", "init"],
+                    env={"REELS_HOME": str(path)},
+                    cwd=workdir,
+                    capture_output=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, b"")
+                self.assertNotIn(b"Traceback", result.stderr)
+            self.assertEqual(database.read_bytes(), b"not a database")
+            self.assertFalse((repo / "local").exists())
+            self.assertFalse((root / "relative").exists())
 
     def test_unknown_command_does_not_run_demo(self) -> None:
         result = subprocess.run(

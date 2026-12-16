@@ -7,6 +7,51 @@ from pathlib import Path
 
 @unittest.skipUnless(os.getenv("REELS_BROWSER_TESTS") == "1", "нужен тестовый Chromium")
 class BrowserTests(unittest.TestCase):
+    def test_offline_feed_and_profile_roundtrip_through_storage(self) -> None:
+        from dataclasses import replace
+        from tempfile import TemporaryDirectory
+
+        from playwright.sync_api import Route, sync_playwright
+
+        from reels.adapters.instagram.browser import FEED
+        from reels.adapters.instagram.details import collect_details
+        from reels.adapters.instagram.feed import capture, wait_card
+        from reels.adapters.sqlite.database import open_database
+        from reels.adapters.sqlite.storage import load_sample, save_sample
+
+        feed = (Path(__file__).parents[1] / "fixtures" / "feed.html").read_text()
+        pages = {
+            "p/Ab11/": '<a href="/p/Ab11/"><time datetime="2026-01-02T10:00:00Z">Jan 2</time></a>',
+            "a.b/reels/": '<a href="/reel/Ab11/"><span><svg aria-label="View Count Icon" '
+            'width="16" height="16"></svg>120K</span></a>',
+        }
+
+        def serve(route: Route) -> None:
+            path = route.request.url.split("instagram.com/")[-1]
+            body = (
+                feed
+                if route.request.url == FEED
+                else (f'<a href="/direct/inbox/">Mail</a><main>{pages.get(path, "")}</main>')
+            )
+            route.fulfill(content_type="text/html; charset=utf-8", body=body)
+
+        with sync_playwright() as pw, pw.chromium.launch() as browser:
+            page = browser.new_page(offline=True)
+            page.route("**/*", serve)
+            page.goto(FEED)
+            sample, _ = capture(page, "offline", 1, wait_card(page))
+            extra, _ = collect_details(page, sample)
+        self.assertEqual(extra.post_time, "2026-01-02T10:00:00Z")
+        self.assertTrue(extra.profile_views and extra.profile_views.value == 120_000)
+        complete = replace(sample, details=extra)
+        with TemporaryDirectory() as work:
+            path = Path(work) / "offline.sqlite3"
+            with open_database(path) as db:
+                save_sample(db, "offline", sample)
+                save_sample(db, "offline", complete)
+            with open_database(path) as db:
+                self.assertEqual(load_sample(db, "offline", 1), complete)
+
     def test_feed_in_offline_chromium(self) -> None:
         from playwright.sync_api import sync_playwright
 

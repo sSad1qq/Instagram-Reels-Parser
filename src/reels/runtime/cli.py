@@ -1,4 +1,4 @@
-"""Демонстрация без сети и явный запуск проверки Instagram."""
+"""Автономные команды и явный запуск проверки Instagram."""
 
 import argparse
 import json
@@ -23,6 +23,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="reels", description="Проверка обработки показа Reels")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("demo", help="обработать один вымышленный показ без сети")
+    storage = commands.add_parser("storage", help="локальное хранилище SQLite")
+    actions = storage.add_subparsers(dest="action", required=True)
+    actions.add_parser("init", help="создать или обновить базу в каталоге данных")
+    actions.add_parser("demo", help="проверить два показа в отдельной временной базе")
     login = commands.add_parser(
         "login", help="открыть отдельное окно для ручного входа в Instagram"
     )
@@ -45,6 +49,17 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "demo":
         _demo()
+        return
+    if args.command == "storage":
+        from sqlite3 import Error
+
+        from reels.runtime.storage import init_storage, storage_demo
+
+        try:
+            result = init_storage() if args.action == "init" else storage_demo()
+            print(json.dumps(result, ensure_ascii=False))
+        except (Error, OSError, ValueError) as exc:
+            parser.exit(1, f"Ошибка хранилища — {exc}\n")
         return
     if args.command == "probe" and not 1 <= args.count <= TARGET:
         parser.error(f"Укажите от 1 до {TARGET} показов")
