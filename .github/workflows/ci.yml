@@ -34,7 +34,11 @@ jobs:
           env -i .venv/bin/python -I -m unittest discover -s tests -v
       - name: Проверить зависимости, оформление и типы
         run: |
-          uv sync --locked
+          uv sync --locked --extra probe
           .venv/bin/ruff format --check .
           .venv/bin/ruff check .
           .venv/bin/mypy
+      - name: Проверить адаптер на локальной странице без входа в Instagram
+        run: |
+          .venv/bin/playwright install --only-shell chromium
+          REELS_BROWSER_TESTS=1 .venv/bin/python -I -m unittest discover -s tests -p test_browser.py -v

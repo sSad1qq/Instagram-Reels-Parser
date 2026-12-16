@@ -1,0 +1,74 @@
+{
+  "shows": 50,
+  "unique_reels": 50,
+  "skipped": 0,
+  "reasons": {},
+  "unreviewed": 0,
+  "correct": 50,
+  "wrong": 0,
+  "matching_passed": true,
+  "restart_ok": true,
+  "metrics": {
+    "views": {
+      "exact": 4,
+      "rounded": 36,
+      "missing": 10
+    },
+    "likes": {
+      "exact": 9,
+      "rounded": 38,
+      "missing": 3
+    },
+    "comments": {
+      "exact": 47,
+      "rounded": 1,
+      "missing": 2
+    },
+    "reposts": {
+      "exact": 33,
+      "rounded": 15,
+      "missing": 2
+    },
+    "shares": {
+      "exact": 21,
+      "rounded": 20,
+      "missing": 9
+    }
+  },
+  "captions": 46,
+  "publication_dates": 50,
+  "view_sources": {
+    "profile": 40
+  },
+  "date_sources": {
+    "post": 50
+  },
+  "calculated": {
+    "likes_pct": 38,
+    "comments_pct": 38,
+    "reposts_pct": 38,
+    "shares_pct": 33,
+    "views_per_hour": 40,
+    "complete": 30
+  },
+  "extended": {
+    "checked": 50,
+    "pages": 100,
+    "scrolls": 87,
+    "total_ms": 280113,
+    "median_ms": 3733.0,
+    "views_missing": {
+      "код не найден в сетке": 9,
+      "нет значка просмотров": 1
+    },
+    "date_missing": {}
+  },
+  "media_checked": 50,
+  "playing": 50,
+  "different_frames": 50,
+  "frames_unknown": 0,
+  "audio": {
+    "decoded": 50
+  },
+  "status": "завершено"
+}

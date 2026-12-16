@@ -64,6 +64,19 @@ class CliTests(unittest.TestCase):
             },
         )
 
+    def test_invalid_probe_count_rejected_before_profile_or_browser(self) -> None:
+        for count in ("0", "-1", "51", "bad"):
+            with TemporaryDirectory() as workdir:
+                result = subprocess.run(
+                    [sys.executable, "-I", "-m", "reels", "probe", "--count", count],
+                    env={"REELS_HOME": str(Path(workdir) / "data")},
+                    capture_output=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(list(Path(workdir).iterdir()), [])
+
     def test_unknown_command_does_not_run_demo(self) -> None:
         result = subprocess.run(
             [sys.executable, "-I", "-m", "reels", "collect"],

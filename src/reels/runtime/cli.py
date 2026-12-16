@@ -1,4 +1,4 @@
-"""Локальный запуск без учётных записей и сетевых запросов."""
+"""Демонстрация без сети и явный запуск проверки Instagram."""
 
 import argparse
 import json
@@ -6,15 +6,82 @@ from dataclasses import asdict
 
 from reels.adapters.synthetic import synthetic_observation
 from reels.application.demo import Settings, run_demo
+from reels.application.probe import TARGET
+
+
+def _demo() -> None:
+    observation = run_demo(synthetic_observation, Settings())
+    data = asdict(observation)
+    # Сохраняем контракт автономной демонстрации версии 1.
+    del data["shares"], data["reposts"]
+    data["observed_at"] = observation.observed_at.isoformat()
+    result = {"mode": "demo", "schema_version": 1, "observation": data}
+    print(json.dumps(result, ensure_ascii=False))
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="reels", description="Проверка обработки показа Reels")
-    parser.add_argument("command", choices=["demo"], help="обработать один вымышленный показ")
-    parser.parse_args()
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("demo", help="обработать один вымышленный показ без сети")
+    login = commands.add_parser(
+        "login", help="открыть отдельное окно для ручного входа в Instagram"
+    )
+    run = commands.add_parser("probe", help="проверить реальную ленту в отдельном профиле")
+    for action in (login, run):
+        action.add_argument(
+            "--chrome",
+            action="store_true",
+            help="использовать отдельный профиль Google Chrome на Mac",
+        )
+    run.add_argument("--count", type=int, default=1, help=f"число показов от 1 до {TARGET}")
+    run.add_argument("--restart", action="store_true", help="проверить вход после перезапуска")
+    run.add_argument(
+        "--extended",
+        action="store_true",
+        help="дополнить дату и просмотры со страницы и из профиля",
+    )
+    check = commands.add_parser("review", help="сверить показы по кадрам без сети")
+    check.add_argument("session", help="идентификатор из вывода probe")
+    args = parser.parse_args()
+    if args.command == "demo":
+        _demo()
+        return
+    if args.command == "probe" and not 1 <= args.count <= TARGET:
+        parser.error(f"Укажите от 1 до {TARGET} показов")
 
-    observation = run_demo(synthetic_observation, Settings())
-    data = asdict(observation)
-    data["observed_at"] = observation.observed_at.isoformat()
-    result = {"mode": "demo", "schema_version": 1, "observation": data}
-    print(json.dumps(result, ensure_ascii=False))
+    from reels.runtime.paths import data_root
+
+    try:
+        from reels.adapters.instagram.browser import BrowserStopped, chrome_login, manual_login
+        from reels.runtime.probe import probe, review
+        from reels.runtime.report import Report
+    except ModuleNotFoundError as exc:
+        if exc.name != "playwright":
+            raise
+        parser.error("Установите браузерные зависимости через uv sync --locked --extra probe")
+    try:
+        root = data_root()
+        if args.command == "login":
+            if args.chrome:
+                chrome_login(root / "chrome")
+            else:
+                manual_login(root / "chromium")
+        elif args.command == "probe":
+            probe(
+                root,
+                args.count,
+                args.restart or args.count == TARGET,
+                chrome=args.chrome,
+                extended=args.extended,
+            )
+        else:
+            report = Report.load(root, args.session)
+            review(report)
+            print((report.folder / "report.json").read_text(encoding="utf-8"))
+            stats = report.folder / "statistics.json"
+            if stats.is_file():
+                print(f"Статистика по позициям — {stats}")
+    except (BrowserStopped, OSError, ValueError) as exc:
+        parser.exit(1, f"{exc}\n")
+    except KeyboardInterrupt:
+        parser.exit(130, "Проверка остановлена.\n")

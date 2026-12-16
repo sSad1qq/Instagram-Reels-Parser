@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<nav><a href="/direct/inbox/">Mail</a></nav>
+<article>
+  <video autoplay muted width="300" height="420"></video>
+  <a href="/a.b/">a.b</a> <a href="/co/">co</a>
+  <a href="/reel/Ab11/"><time datetime="2026-01-02">date</time></a>
+  <a href="/reels/audio/222/">music</a>
+  <div><button><svg aria-label="Like" width="12" height="12"></svg></button>
+    <span>14,5 тыс.</span></div>
+  <div><button><svg aria-label="Comment" width="12" height="12"></svg></button>
+    <span>0</span></div>
+  <div><button><svg aria-label="Repost" width="12" height="12"></svg></button>
+    <span>1,507</span></div>
+  <div><button aria-label="Share post"><svg aria-label="Share" width="12" height="12"></svg></button>
+    <span>28K</span></div>
+  <h1>Текст</h1>
+</article>
+<article style="position:absolute;top:200vh">
+  <video width="300" height="420"></video>
+  <a href="/reel/Wrong/">Wrong</a><a href="/stranger/">stranger</a>
+</article>
+<script>
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  let n = 0;
+  setInterval(() => {
+    ctx.fillStyle = 'rgb(' + (++n%255) + ', 30, 200)';
+    ctx.fillRect(0,0,300,150);
+  }, 45);
+  const stream = canvas.captureStream(20);
+  const dest = new AudioContext().createMediaStreamDestination();
+  stream.addTrack(dest.stream.getAudioTracks()[0]);
+  document.querySelector("video").srcObject = stream;
+  let position = 1;
+  document.addEventListener("keydown", e => {
+    if(e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    position++;
+    const code = position === 2 ? "Next" : "Test_" + position;
+    document.querySelector('time').parentNode.href='/reel/' + code + '/';
+    document.querySelector('h1').innerText='Другой ролик';
+  });
+</script>
