@@ -384,3 +384,211 @@ class BrowserTests(unittest.TestCase):
             status = 429
             with self.assertRaises(BrowserStopped):
                 details._lookup(page, "Right", "author", monotonic() + 5)
+
+    def test_collection_writes_recording_and_stops_before_next_scroll(self) -> None:
+        from base64 import b64encode
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from tempfile import TemporaryDirectory
+
+        from playwright.sync_api import sync_playwright
+
+        from reels.adapters.artifacts import verify_file
+        from reels.adapters.instagram.collector import from_browser
+        from reels.adapters.sqlite.collector import CollectorStore, artifacts
+        from reels.adapters.sqlite.database import open_database
+        from reels.adapters.sqlite.jobs import JobQueue
+        from reels.application.collector import CollectionPaused, Limits
+        from reels.runtime.collector import _consume
+
+        fixture = (Path(__file__).parents[1] / "fixtures" / "feed.html").read_text()
+        fixture = fixture.replace(
+            "const ctx = canvas", "canvas.width = 1440; canvas.height = 720; const ctx = canvas"
+        )
+        # Отдельный генератор звука в MediaStream, без вывода на колонки.
+        body = fixture.replace(
+            'document.querySelector("video").srcObject = stream;',
+            """const osc = dest.context.createOscillator();
+               osc.connect(dest); osc.start();
+               dest.context.resume().then(() => {
+                   document.querySelector("video").srcObject = stream;
+               });""",
+        )
+        with (
+            TemporaryDirectory() as work,
+            open_database(Path(work) / "trial.db") as db,
+            sync_playwright() as pw,
+            pw.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"]) as browser,
+            browser.new_context(offline=True) as ctx,
+            redirect_stdout(StringIO()) as output,
+        ):
+            ctx.route("**/*", lambda route: route.fulfill(content_type="text/html", body=body))
+            store = CollectorStore(db, Path(work), Limits(queue=1))
+            source = from_browser(ctx, "run", code=None, extended=False, seconds=2)
+            with self.assertRaisesRegex(CollectionPaused, "очереди"):
+                _consume(store, "run", source, 2, False)
+            self.assertEqual(ctx.pages[0].evaluate("position"), 1)
+            lease = JobQueue(db).claim("media", lease_seconds=60)
+            assert lease
+            key = lease.spec.inputs["capture"]
+            items = artifacts(db, key)
+            self.assertEqual([x.number for x in items], list(range(7)))
+            self.assertEqual(db.execute("SELECT has_audio FROM captures").fetchone()[0], 1)
+            video = verify_file(store.folder, key, items[0]).read_bytes()
+            self.assertIn(b"V_VP8", video)
+            self.assertIn(b"A_OPUS", video)
+            self.assertGreater(len(video), 1000)
+            # Читаемый заголовок WebM не гарантирует, что в конце остались видеокадры.
+            playback = ctx.pages[0].evaluate(
+                """data => new Promise(resolve => {
+                    const clip = document.createElement('video');
+                    clip.muted = true;
+                    document.body.prepend(clip);
+                    let last = 0;
+                    const frame = (_, meta) => {
+                        last = meta.mediaTime;
+                        clip.requestVideoFrameCallback(frame);
+                    };
+                    clip.requestVideoFrameCallback(frame);
+                    clip.onended = () => resolve({
+                        size: [clip.videoWidth, clip.videoHeight], last, end: clip.currentTime
+                    });
+                    clip.onerror = () => resolve(null);
+                    setTimeout(() => resolve(null), 8000);
+                    clip.src = 'data:video/webm;base64,' + data;
+                    clip.play().catch(() => resolve(null));
+                })""",
+                b64encode(video).decode(),
+            )
+            self.assertIsNotNone(playback)
+            self.assertEqual(playback["size"], [960, 480])
+            self.assertGreater(playback["last"], 1.3)
+            self.assertLess(abs(playback["end"] - playback["last"]), 0.5)
+            for item in items[1:]:
+                self.assertTrue(verify_file(store.folder, key, item).is_file())
+            self.assertNotIn("Ab11", output.getvalue())
+            self.assertNotIn("a.b", output.getvalue())
+            self.assertNotIn("instagram.com", output.getvalue())
+
+    def test_collection_discards_changed_card_and_wrong_link(self) -> None:
+        from unittest.mock import patch
+
+        from playwright.sync_api import sync_playwright
+
+        from reels.adapters.instagram.browser import FEED
+        from reels.adapters.instagram.collector import from_browser, record
+        from reels.adapters.instagram.feed import wait_card
+
+        body = (Path(__file__).parents[1] / "fixtures" / "feed.html").read_text()
+        with (
+            sync_playwright() as pw,
+            pw.chromium.launch() as browser,
+            browser.new_context(offline=True) as ctx,
+        ):
+            ctx.route("**/*", lambda route: route.fulfill(content_type="text/html", body=body))
+            page = ctx.new_page()
+            page.goto(FEED)
+            snap = wait_card(page)
+            page.evaluate(
+                "setTimeout(()=>document.querySelector('time').parentNode.href='/reel/Other/', 500)"
+            )
+            bad = record(page, "test", 1, snap, 2)
+            self.assertIsNone(bad.sample.observation)
+            self.assertTrue(bad.sample.reason)
+            self.assertEqual(bad.files, ())
+            wrong = list(from_browser(ctx, "wrong", code="Other", extended=False, seconds=2))
+            self.assertEqual(len(wrong), 1)
+            self.assertIsNone(wrong[0].sample.observation)
+            self.assertEqual(wrong[0].files, ())
+            self.assertEqual(page.url, FEED + "Other/")
+            with patch("reels.adapters.instagram.collector.record") as recorder:
+                single = list(
+                    from_browser(
+                        ctx,
+                        "link",
+                        code="Ab11",
+                        extended=False,
+                        seconds=2,
+                        known=lambda code: code == "Ab11",
+                    )
+                )
+                recorder.assert_not_called()
+            self.assertEqual(len(single), 1)
+            obs = single[0].sample.observation
+            self.assertTrue(obs and obs.reel_code == "Ab11")
+
+    def test_collector_login_pause_requires_verified_resume_and_respects_trial(self) -> None:
+        import json
+        from collections.abc import Callable
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from playwright.sync_api import sync_playwright
+
+        from reels.adapters.instagram.browser import BrowserStopped
+        from reels.adapters.instagram.collector import from_browser
+        from reels.adapters.sqlite.database import open_database
+        from reels.application.collector import CollectionPaused
+        from reels.runtime.collector import _exclusive, collect
+        from reels.runtime.paths import trial_directory
+
+        body = (Path(__file__).parents[1] / "fixtures" / "feed.html").read_text()
+        with (
+            TemporaryDirectory() as work,
+            sync_playwright() as pw,
+            pw.chromium.launch() as browser,
+            browser.new_context(offline=True) as ctx,
+            redirect_stdout(StringIO()) as log,
+        ):
+            root = Path(work)
+            for name in ("..", ".", "../data", "/tmp", "a/b"):
+                with self.assertRaises(ValueError):
+                    trial_directory(root, name)
+            with _exclusive(root), self.assertRaises(CollectionPaused):
+                collect(root, 1, trial="retry")
+            login = True
+            # После входа плеер доступен, но запись WebM браузером не поддерживается.
+            body += "<script>window.MediaRecorder = undefined;</script>"
+            ctx.route(
+                "**/*",
+                lambda route: route.fulfill(
+                    content_type="text/html",
+                    body="<input type=password>" if login else body,
+                ),
+            )
+
+            def browser_source(
+                folder: Path,
+                session: str,
+                *,
+                chrome: bool,
+                code: str | None,
+                extended: bool,
+                seconds: int,
+                known: Callable[[str], bool],
+            ) -> object:
+                return from_browser(
+                    ctx, session, code=code, extended=extended, seconds=seconds, known=known
+                )
+
+            with patch("reels.runtime.collector.instagram", side_effect=browser_source):
+                with self.assertRaises(BrowserStopped):
+                    collect(root, 1, trial="retry", extended=False)
+                login = False
+                with self.assertRaises(CollectionPaused):
+                    collect(root, 1, trial="retry", extended=False)
+                self.assertTrue(ctx.pages[0].locator("input").count())
+                collect(root, 1, trial="retry", extended=False, resume=True)
+            self.assertFalse((root / "reels.sqlite3").exists())
+            with open_database(root / "trials" / "retry" / "reels.sqlite3") as db:
+                self.assertEqual(
+                    db.execute("SELECT count(*) FROM collector_pause").fetchone()[0], 0
+                )
+                self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], 1)
+            result = json.loads(log.getvalue().splitlines()[-1])
+            self.assertEqual(result["shows"], 1)
+            self.assertEqual(result["jobs_created"], 1)
+            self.assertEqual(result["video_files"], 0)
+            self.assertEqual(result["files_created"], 6)

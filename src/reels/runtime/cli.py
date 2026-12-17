@@ -2,9 +2,12 @@
 
 import argparse
 import json
+import sqlite3
+import sys
 from dataclasses import asdict
 
 from reels.adapters.synthetic import synthetic_observation
+from reels.application.collector import CLIP_SECONDS, QUEUE_LIMIT, CollectionPaused, Limits
 from reels.application.demo import Settings, run_demo
 from reels.application.probe import TARGET
 
@@ -27,6 +30,8 @@ def main() -> None:
     actions = storage.add_subparsers(dest="action", required=True)
     actions.add_parser("init", help="создать или обновить базу в каталоге данных")
     actions.add_parser("demo", help="проверить два показа в отдельной временной базе")
+    verify = actions.add_parser("verify", help="сверить файлы, показы и задания без браузера")
+    verify.add_argument("--trial", help="имя теста вместо рабочей базы")
     jobs = commands.add_parser("jobs", help="очередь заданий SQLite")
     jobs.add_subparsers(dest="action", required=True).add_parser(
         "demo", help="проверить возврат просроченного задания во временной базе"
@@ -35,13 +40,28 @@ def main() -> None:
         "login", help="открыть отдельное окно для ручного входа в Instagram"
     )
     run = commands.add_parser("probe", help="проверить реальную ленту в отдельном профиле")
-    for action in (login, run):
+    collector = commands.add_parser("collect", help="сохранить показы, файлы и задания в SQLite")
+    collector.add_argument("--link", help="один Reel по ссылке или - для чтения из stdin")
+    collector.add_argument("--trial", help="имя теста с отдельной базой и файлами")
+    collector.add_argument("--queue-limit", type=int, default=QUEUE_LIMIT, help="предел очереди")
+    collector.add_argument(
+        "--clip-seconds",
+        type=int,
+        default=CLIP_SECONDS,
+        help="максимум секунд записи каждого ролика, от 2 до 90",
+    )
+    collector.add_argument(
+        "--feed-only", action="store_true", help="не открывать страницы статистики"
+    )
+    collector.add_argument("--resume", action="store_true", help="проверить источник после паузы")
+    for action in (login, run, collector):
         action.add_argument(
             "--chrome",
             action="store_true",
             help="использовать отдельный профиль Google Chrome на Mac",
         )
-    run.add_argument("--count", type=int, default=1, help=f"число показов от 1 до {TARGET}")
+    for action in (run, collector):
+        action.add_argument("--count", type=int, default=1, help=f"число показов от 1 до {TARGET}")
     run.add_argument("--restart", action="store_true", help="проверить вход после перезапуска")
     run.add_argument(
         "--extended",
@@ -55,22 +75,36 @@ def main() -> None:
         _demo()
         return
     if args.command in ("storage", "jobs"):
-        from sqlite3 import Error
-
         from reels.runtime.jobs import jobs_demo
-        from reels.runtime.storage import init_storage, storage_demo
+        from reels.runtime.storage import init_storage, storage_demo, verify_storage
 
         try:
             if args.command == "jobs":
                 result = jobs_demo()
+            elif args.action == "verify":
+                result = verify_storage(args.trial)
             else:
                 result = init_storage() if args.action == "init" else storage_demo()
             print(json.dumps(result, ensure_ascii=False))
-        except (Error, OSError, ValueError) as exc:
+        except (sqlite3.Error, OSError, ValueError) as exc:
             parser.exit(1, f"Ошибка хранилища — {exc}\n")
         return
-    if args.command == "probe" and not 1 <= args.count <= TARGET:
+    if args.command in ("probe", "collect") and not 1 <= args.count <= TARGET:
         parser.error(f"Укажите от 1 до {TARGET} показов")
+
+    code = None
+    if args.command == "collect":
+        from reels.adapters.instagram.fields import reel_code
+
+        if args.queue_limit < 1:
+            parser.error("Лимит очереди должен быть положительным")
+        if not 2 <= args.clip_seconds <= 90:
+            parser.error("Укажите от 2 до 90 секунд записи")
+        if args.link is not None:
+            link = sys.stdin.readline().strip() if args.link == "-" else args.link
+            code = reel_code(link)
+            if not code or args.count != 1:
+                parser.error("Для одной публикации нужны ссылка на Reel и --count 1")
 
     from reels.runtime.paths import data_root
 
@@ -89,6 +123,20 @@ def main() -> None:
                 chrome_login(root / "chrome")
             else:
                 manual_login(root / "chromium")
+        elif args.command == "collect":
+            from reels.runtime.collector import collect
+
+            collect(
+                root,
+                args.count,
+                chrome=args.chrome,
+                code=code,
+                extended=not args.feed_only,
+                seconds=args.clip_seconds,
+                limits=Limits(args.queue_limit),
+                trial=args.trial,
+                resume=args.resume,
+            )
         elif args.command == "probe":
             probe(
                 root,
@@ -104,7 +152,9 @@ def main() -> None:
             stats = report.folder / "statistics.json"
             if stats.is_file():
                 print(f"Статистика по позициям — {stats}")
-    except (BrowserStopped, OSError, ValueError) as exc:
+    except CollectionPaused as exc:
+        parser.exit(3, f"Сбор приостановлен — {exc}\n")
+    except (BrowserStopped, OSError, ValueError, sqlite3.Error) as exc:
         parser.exit(1, f"{exc}\n")
     except KeyboardInterrupt:
         parser.exit(130, "Проверка остановлена.\n")

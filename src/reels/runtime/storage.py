@@ -5,13 +5,14 @@ from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from reels.adapters.sqlite.database import SCHEMA_VERSION, open_database
+from reels.adapters.sqlite.collector import verify_captures
+from reels.adapters.sqlite.database import SCHEMA_VERSION, open_database, read_database
 from reels.adapters.sqlite.storage import authors, counts, history, save_sample
 from reels.adapters.synthetic import synthetic_observation
 from reels.application.probe import Sample
 from reels.domain.observation import Metric
 from reels.domain.statistics import Details
-from reels.runtime.paths import data_root
+from reels.runtime.paths import data_root, trial_directory
 
 
 def init_storage() -> dict[str, object]:
@@ -22,6 +23,17 @@ def init_storage() -> dict[str, object]:
             "schema_version": SCHEMA_VERSION,
             "database": str(path),
             **counts(db),
+        }
+
+
+def verify_storage(trial: str | None) -> dict[str, object]:
+    root = trial_directory(data_root(), trial, create=False)
+    with read_database(root / "reels.sqlite3") as db:
+        return {
+            "mode": "storage-verify",
+            "schema_version": SCHEMA_VERSION,
+            **counts(db),
+            **verify_captures(db, root / "artifacts"),
         }
 
 
