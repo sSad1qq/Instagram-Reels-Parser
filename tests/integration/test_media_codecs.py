@@ -1,0 +1,160 @@
+"""Настоящие JPEG и WebM создаются в памяти. Веса и сеть для этих тестов не нужны."""
+
+import json
+import math
+import os
+import unittest
+from collections.abc import Iterator
+from dataclasses import replace
+from fractions import Fraction
+from importlib.util import find_spec
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from reels.adapters.sqlite.collector import CollectorStore
+from reels.adapters.sqlite.database import open_database, read_database
+from reels.application.collector import Limits, MediaFile
+from reels.application.media import (
+    InvalidCapture,
+    RecognitionError,
+    Segment,
+    TimedFile,
+    Transcript,
+    unpack_vector,
+)
+from reels.runtime.media import media
+
+from .test_collector import example
+
+_ENABLED = all(find_spec(name) for name in ("av", "faster_whisper", "PIL", "numpy"))
+
+
+def webm(*, audio: bool) -> bytes:
+    import av
+    import numpy as np
+
+    data = BytesIO()
+    with av.open(data, mode="w", format="webm") as mux:
+        video = mux.add_stream("libvpx", rate=10)
+        video.codec_context.width = video.codec_context.height = 32
+        video.codec_context.pix_fmt = "yuv420p"
+        sound = mux.add_stream("libopus", rate=48000) if audio else None
+        if sound:
+            sound.codec_context.layout = "mono"
+        for i in range(10):
+            pixels = np.full((32, 32, 3), 20 * i, dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(pixels, format="rgb24")
+            frame.pts = i
+            mux.mux(video.encode(frame))
+            if sound:
+                silence = av.AudioFrame.from_ndarray(
+                    np.zeros((1, 4800), dtype=np.int16), format="s16", layout="mono"
+                )
+                silence.sample_rate = 48_000
+                silence.pts = i * 4800
+                silence.time_base = Fraction(1, 48_000)
+                mux.mux(sound.encode(silence))
+        mux.mux(video.encode())
+        if sound:
+            mux.mux(sound.encode())
+    return data.getvalue()
+
+
+def jpeg(color: str) -> bytes:
+    from PIL import Image
+
+    data = BytesIO()
+    Image.new("RGB", (32, 64), color).save(data, format="JPEG")
+    return data.getvalue()
+
+
+@unittest.skipUnless(_ENABLED, "Установите extra media")
+class CodecTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"REELS_HOME": str(self.root)}))
+
+    def test_webm_and_jpeg_with_and_without_audio(self) -> None:
+        from reels.adapters.media.speech import Speech
+
+        with open_database(self.root / "reels.sqlite3") as db:
+            store = CollectorStore(db, self.root, Limits())
+            for name, audio in (("silent", True), ("missing", False)):
+                frames = tuple(MediaFile(i, i * 100, jpeg("purple")) for i in range(1, 7))
+                original = example(name, name)
+                shot = replace(
+                    original, files=(MediaFile(0, 0, webm(audio=audio)), *frames), has_audio=audio
+                )
+                store.save(name, shot)
+
+        def run(action: str, show: int | None = None) -> dict[str, object]:
+            return media(action, trial=None, limit=50, show=show, apply=False)
+
+        with patch("reels.adapters.media.speech.WhisperModel") as model:
+            self.assertIsNone(Speech().model)
+            self.assertEqual(run("prepare")["prepared"], 2)
+            self.assertEqual(run("speech", 1)["silence"], 1)
+            self.assertEqual(run("speech", 2)["unavailable"], 1)
+            model.assert_not_called()
+        with read_database(self.root / "reels.sqlite3") as db:
+            self.assertEqual(
+                [r[0] for r in db.execute("SELECT video_frames FROM media_features")], [10, 10]
+            )
+            self.assertEqual(db.execute("SELECT count(*) FROM media_frames").fetchone()[0], 12)
+            for record in db.execute("SELECT segments FROM transcripts"):
+                self.assertEqual(json.loads(record[0]), [])
+
+    def test_image_similarity_and_corrupt_media(self) -> None:
+        from reels.adapters.media.features import frame_vector, inspect_clip
+
+        path = self.root / "input"
+
+        def vector(color: str) -> tuple[float, ...]:
+            path.write_bytes(jpeg(color))
+            return unpack_vector(frame_vector(path))
+
+        red = vector("#ff0000")
+        self.assertEqual(len(red), 304)
+        self.assertGreater(math.sumprod(red, vector("#f00000")), math.sumprod(red, vector("blue")))
+        for check in (inspect_clip, frame_vector):
+            path.write_bytes(b"bad")
+            with self.assertRaises(InvalidCapture):
+                check(path)
+
+    def test_local_time_offset_silence_no_speech_and_late_error(self) -> None:
+        import numpy as np
+
+        from reels.adapters.media.speech import Speech
+
+        clip = TimedFile(0, 427, self.root / "unused")
+        speech = Speech()
+        model = Mock()
+        speech.model = model
+        first = SimpleNamespace(text=" привет ", start=0.1, end=0.96)
+        tail = SimpleNamespace(text="привет", start=0.96, end=1.02)
+
+        def partial() -> Iterator[SimpleNamespace]:
+            yield first
+            raise RuntimeError("сбой декодера")
+
+        with patch("reels.adapters.media.speech.decode_audio") as decode:
+            decode.return_value = 81, np.zeros(16000)
+            self.assertEqual(speech(clip), Transcript("silence"))
+            model.transcribe.assert_not_called()
+            decode.return_value = 81, np.ones(16000)
+            model.transcribe.return_value = (iter([]), None)
+            self.assertEqual(speech(clip), Transcript("no_speech"))
+            model.transcribe.return_value = (iter([first, tail]), None)
+            self.assertEqual(speech(clip), Transcript("speech", (Segment(608, 1468, "привет"),)))
+            model.transcribe.return_value = (partial(), None)
+            with self.assertRaises(RecognitionError):
+                speech(clip)
+            model.transcribe.return_value = (
+                iter([SimpleNamespace(text="нет", start=1.2, end=2)]),
+                None,
+            )
+            with self.assertRaises(RecognitionError):
+                speech(clip)

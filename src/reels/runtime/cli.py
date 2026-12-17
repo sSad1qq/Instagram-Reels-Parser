@@ -19,6 +19,25 @@ def _number(value: str) -> int:
     return number
 
 
+def _media_commands(parser: argparse.ArgumentParser) -> None:
+    actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("download", help="один раз загрузить модель small для распознавания")
+    prepare = actions.add_parser("prepare", help="проверить записи и вычислить признаки")
+    status = actions.add_parser("status", help="состояние последних захватов без текста реплик")
+    inspect = actions.add_parser("inspect", help="показать время кадров и текст реплик одного Reel")
+    inspect.add_argument("--show", type=_number, required=True, help="номер показа из media status")
+    inspect.add_argument("--trial", help="имя теста, указанное при сборе")
+    speech = actions.add_parser("speech", help="распознать речь в выбранных записях")
+    speech.add_argument("--show", type=_number, help="выбрать один показ и обработать только его")
+    cleanup = actions.add_parser(
+        "cleanup", help="проверить, какие записи можно удалить", allow_abbrev=False
+    )
+    cleanup.add_argument("--apply", action="store_true", help="удалить проверенные файлы")
+    for action in (prepare, status, speech, cleanup):
+        action.add_argument("--trial", help="имя теста, указанное при сборе")
+        action.add_argument("--limit", type=_number, default=50, help="размер партии, обычно 50")
+
+
 def _sender_commands(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("demo", help="воспроизвести потерю ответа без сети и настроек")
@@ -57,6 +76,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="reels", description="Проверка обработки показа Reels")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("demo", help="обработать один вымышленный показ без сети")
+    _media_commands(commands.add_parser("media", help="локальная обработка кадров и речи"))
     _sender_commands(commands.add_parser("sender", help="карточки Reels и журнал отправок"))
     feedback = commands.add_parser("feedback", help="оценки владельца и ручная проверка")
     forms = feedback.add_subparsers(dest="action", required=True)
@@ -124,6 +144,34 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "demo":
         _demo()
+        return
+    if args.command == "media":
+        from reels.runtime.media import media
+
+        try:
+            media_report = media(
+                args.action,
+                trial=getattr(args, "trial", None),
+                limit=getattr(args, "limit", 1),
+                show=getattr(args, "show", None),
+                apply=getattr(args, "apply", False),
+            )
+            print(json.dumps(media_report, ensure_ascii=False))
+            if any(
+                media_report.get(k)
+                for k in ("error", "failed", "needs_capture", "review", "expired")
+            ):
+                parser.exit(1)
+        except ImportError:
+            parser.exit(
+                1, "Установите зависимости через uv sync --locked --extra probe --extra media\n"
+            )
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            parser.exit(1, f"Ошибка обработки медиа — {exc}\n")
+        except KeyboardInterrupt:
+            parser.exit(
+                130, "Обработка остановлена. После истечения срока выдачи повторите запуск.\n"
+            )
         return
     if args.command == "feedback":
         from reels.runtime.feedback import feedback_demo, request_review

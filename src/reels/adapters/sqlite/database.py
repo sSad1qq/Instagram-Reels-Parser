@@ -14,6 +14,7 @@ _MIGRATIONS = (
     "004_bot_control.sql",
     "005_outbox.sql",
     "006_feedback.sql",
+    "007_media.sql",
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 _TABLES = {
@@ -34,6 +35,9 @@ _TABLES = {
     "feedback_items",
     "feedback_messages",
     "feedback_events",
+    "media_features",
+    "media_frames",
+    "transcripts",
 }
 
 

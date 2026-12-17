@@ -142,6 +142,36 @@ def artifacts(db: sqlite3.Connection, key: str) -> list[Artifact]:
     return [Artifact(*row) for row in rows]
 
 
+def manifest(db: sqlite3.Connection, key: str) -> tuple[sqlite3.Row, list[Artifact]]:
+    group = db.execute(
+        """SELECT c.*, s.reel_code AS shown, s.caption, j.reel_code AS queued,
+                  j.stage, j.inputs, j.input_hash, f.files_state, f.audio_available
+           FROM captures c JOIN shows s ON s.id = c.show_id JOIN jobs j ON j.id = c.job_id
+           LEFT JOIN media_features f ON f.capture_id = c.id WHERE c.id = ?""",
+        (key,),
+    ).fetchone()
+    if group is None:
+        raise ValueError("Нет захвата для задания")
+    if not (
+        group["reel_code"] == group["shown"] == group["queued"]
+        and group["stage"] == "media"
+        and json.loads(group["inputs"]) == {"capture": key}
+        and sha256(group["inputs"].encode()).hexdigest() == group["input_hash"]
+    ):
+        raise ValueError(f"Неверная связь с показом у задания {group['job_id']}")
+    items = artifacts(db, key)
+    first = 1 if group["has_audio"] is None else 0
+    if [item.number for item in items] != list(range(first, FRAME_COUNT + 1)):
+        raise ValueError(f"Неполный комплект файлов у задания {group['job_id']}")
+    if group["files_state"] is not None:
+        count = db.execute(
+            "SELECT count(*) FROM media_frames WHERE capture_id = ?", (key,)
+        ).fetchone()[0]
+        if count != FRAME_COUNT:
+            raise ValueError(f"Неполный набор признаков у задания {group['job_id']}")
+    return group, items
+
+
 def verify_captures(db: sqlite3.Connection, folder: Path) -> dict[str, int]:
     """Сверяем идентификаторы из заданий со снимком реестра, затем читаем файлы без блокировки."""
     # У старых заданий из схемы 2 могли быть другие входы. Ссылки на захват
@@ -153,24 +183,16 @@ def verify_captures(db: sqlite3.Connection, folder: Path) -> dict[str, int]:
         inputs = json.loads(job["inputs"])
         if isinstance(inputs, dict) and "capture" in inputs:
             raise ValueError(f"Нет захвата для задания {job['id']}")
-    groups = db.execute(
-        """SELECT c.*, s.reel_code AS shown, j.reel_code AS queued, j.stage, j.inputs, j.input_hash
-           FROM captures c JOIN shows s ON s.id = c.show_id JOIN jobs j ON j.id = c.job_id"""
-    ).fetchall()
+    groups = db.execute("SELECT id FROM captures").fetchall()
     total = videos = size = 0
-    for group in groups:
-        key = group["id"]
-        if not (
-            group["reel_code"] == group["shown"] == group["queued"]
-            and group["stage"] == "media"
-            and json.loads(group["inputs"]) == {"capture": key}
-            and sha256(group["inputs"].encode()).hexdigest() == group["input_hash"]
-        ):
-            raise ValueError(f"Неверная связь с показом у задания {group['job_id']}")
-        items = artifacts(db, key)
-        first = 1 if group["has_audio"] is None else 0
-        if [item.number for item in items] != list(range(first, FRAME_COUNT + 1)):
-            raise ValueError(f"Неполный комплект файлов у задания {group['job_id']}")
+    for (key,) in groups:
+        group, items = manifest(db, key)
+        if group["files_state"] == "deleting":
+            raise ValueError("Прервана очистка. Повторите media cleanup --apply")
+        if group["files_state"] == "deleted":
+            if (folder / key).exists() or (folder / key).is_symlink():
+                raise ValueError("После очистки остались файлы")
+            continue
         for item in items:
             try:
                 verify_file(folder, key, item)
