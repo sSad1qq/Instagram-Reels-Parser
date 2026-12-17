@@ -1,0 +1,505 @@
+{
+  "date": "2026-12-17",
+  "platform": "macOS 27.2.1 arm64",
+  "python": "3.13.1",
+  "playwright": "1.66.0",
+  "ffmpeg": "9.0.2",
+  "schema_version": 3,
+  "feed_settings": {
+    "shows_per_session": 50,
+    "queue_limit": 50,
+    "clip_seconds": 30,
+    "extended": true
+  },
+  "control": {
+    "collection": {
+      "shows": 50,
+      "unique_reels": 50,
+      "skipped": 0,
+      "reasons": {},
+      "metrics": {
+        "views": {
+          "exact": 0,
+          "rounded": 29,
+          "missing": 21
+        },
+        "likes": {
+          "exact": 20,
+          "rounded": 27,
+          "missing": 3
+        },
+        "comments": {
+          "exact": 49,
+          "rounded": 1,
+          "missing": 0
+        },
+        "reposts": {
+          "exact": 46,
+          "rounded": 2,
+          "missing": 2
+        },
+        "shares": {
+          "exact": 30,
+          "rounded": 10,
+          "missing": 10
+        }
+      },
+      "captions": 45,
+      "publication_dates": 50,
+      "view_sources": {
+        "profile": 29
+      },
+      "date_sources": {
+        "post": 50
+      },
+      "calculated": {
+        "likes_pct": 27,
+        "comments_pct": 29,
+        "reposts_pct": 28,
+        "shares_pct": 25,
+        "views_per_hour": 29,
+        "complete": 25
+      },
+      "extended": {
+        "checked": 50,
+        "pages": 101,
+        "scrolls": 185,
+        "total_ms": 341120,
+        "median_ms": 4215.5,
+        "views_missing": {
+          "код не найден в сетке": 20,
+          "нет значка просмотров": 1
+        },
+        "date_missing": {}
+      },
+      "media_checked": 50,
+      "playing": 50,
+      "different_frames": 50,
+      "frames_unknown": 0,
+      "audio": {
+        "decoded": 50
+      },
+      "mode": "collect",
+      "status": "завершено",
+      "events": {
+        "new_reel": 50
+      },
+      "jobs_created": 50,
+      "files_created": 350,
+      "video_files": 50,
+      "queue": 50,
+      "media_bytes": 149613547
+    },
+    "measurements": 214,
+    "verified": {
+      "roundtrips": 50,
+      "player_checks": 698,
+      "link_sources": {
+        "menu": 47,
+        "card": 3
+      },
+      "with_coauthors": 4,
+      "integrity": "ok",
+      "foreign_key_errors": 0,
+      "captures": 50,
+      "files": 350,
+      "videos": 50,
+      "media_bytes": 149613547,
+      "jpeg_decoded": 300,
+      "video_decoded": 50,
+      "audio_signal": 50,
+      "audio_peak_dbfs": {
+        "minimum": -8.2,
+        "median": -2.15,
+        "maximum": 0.0
+      },
+      "longer_than_limit": 14,
+      "player_duration_seconds": {
+        "minimum": 8.33,
+        "median": 19.75,
+        "maximum": 56.2
+      },
+      "first_to_last_show_seconds": 1414.17,
+      "view_lag_seconds": {
+        "minimum": 13.28,
+        "median": 24.64,
+        "maximum": 39.63
+      },
+      "bindings": {
+        "confirmed": 50,
+        "skipped": 0,
+        "wrong_detected": 0
+      }
+    },
+    "tracks": {
+      "files": 50,
+      "frames": 15316,
+      "video_fps": {
+        "minimum": 14.09,
+        "median": 14.6,
+        "maximum": 14.66
+      },
+      "audio_seconds": 1047.806,
+      "absolute_end_delta_seconds": {
+        "minimum": 0.0,
+        "median": 0.023,
+        "maximum": 0.167
+      },
+      "absolute_start_delta_seconds": {
+        "minimum": 0.019,
+        "median": 0.029,
+        "maximum": 0.19
+      },
+      "max_video_packet_interval_seconds": 0.553,
+      "median_largest_interval_seconds": 0.083,
+      "end_delta_above_one_second": 0,
+      "ordered_shot_times": 50,
+      "max_long_edge_px": 960
+    },
+    "frame_comparison": {
+      "recordings": 50,
+      "screenshots": 300,
+      "matched_by_median": 50,
+      "matched_individually": 300
+    },
+    "resources": {
+      "samples": 1450,
+      "cpu_mean": 73.83,
+      "cpu_max": 321.0,
+      "rss_mean_kib": 1098353,
+      "rss_max_kib": 1659312,
+      "net_bytes_in": 1163020189,
+      "net_bytes_out": 14505922,
+      "wall_seconds": 1459.4,
+      "last_sample_seconds": 1458.76
+    },
+    "queue_test": {
+      "jobs_completed_in_memory": 50,
+      "files_read": 350,
+      "expired_recovered": 1,
+      "stale_rejected": 1,
+      "duplicates_on_replay": 0,
+      "original_unchanged": true
+    }
+  },
+  "first_run": {
+    "collection": {
+      "shows": 50,
+      "unique_reels": 50,
+      "skipped": 0,
+      "reasons": {},
+      "metrics": {
+        "views": {
+          "exact": 0,
+          "rounded": 37,
+          "missing": 13
+        },
+        "likes": {
+          "exact": 15,
+          "rounded": 30,
+          "missing": 5
+        },
+        "comments": {
+          "exact": 49,
+          "rounded": 0,
+          "missing": 1
+        },
+        "reposts": {
+          "exact": 46,
+          "rounded": 3,
+          "missing": 1
+        },
+        "shares": {
+          "exact": 31,
+          "rounded": 10,
+          "missing": 9
+        }
+      },
+      "captions": 44,
+      "publication_dates": 50,
+      "view_sources": {
+        "profile": 37
+      },
+      "date_sources": {
+        "post": 50
+      },
+      "calculated": {
+        "likes_pct": 35,
+        "comments_pct": 36,
+        "reposts_pct": 36,
+        "shares_pct": 31,
+        "views_per_hour": 37,
+        "complete": 31
+      },
+      "extended": {
+        "checked": 50,
+        "pages": 100,
+        "scrolls": 106,
+        "total_ms": 304263,
+        "median_ms": 4014.5,
+        "views_missing": {
+          "код не найден в сетке": 12,
+          "нет значка просмотров": 1
+        },
+        "date_missing": {}
+      },
+      "media_checked": 50,
+      "playing": 50,
+      "different_frames": 50,
+      "frames_unknown": 0,
+      "audio": {
+        "decoded": 50
+      },
+      "mode": "collect",
+      "status": "завершено",
+      "events": {
+        "new_reel": 50
+      },
+      "jobs_created": 50,
+      "files_created": 350,
+      "video_files": 50,
+      "queue": 50,
+      "media_bytes": 178613674
+    },
+    "measurements": 221,
+    "verified": {
+      "roundtrips": 50,
+      "player_checks": 696,
+      "link_sources": {
+        "menu": 46,
+        "card": 4
+      },
+      "with_coauthors": 1,
+      "integrity": "ok",
+      "foreign_key_errors": 0,
+      "captures": 50,
+      "files": 350,
+      "videos": 50,
+      "media_bytes": 178613674,
+      "jpeg_decoded": 300,
+      "video_decoded": 50,
+      "audio_signal": 50,
+      "audio_peak_dbfs": {
+        "minimum": -7.0,
+        "median": -1.55,
+        "maximum": 0.0
+      },
+      "longer_than_limit": 12,
+      "player_duration_seconds": {
+        "minimum": 6.11,
+        "median": 16.53,
+        "maximum": 149.63
+      },
+      "first_to_last_show_seconds": 1276.0,
+      "view_lag_seconds": {
+        "minimum": 10.16,
+        "median": 23.06,
+        "maximum": 35.5
+      },
+      "bindings": {
+        "confirmed": 50,
+        "skipped": 0,
+        "wrong_detected": 0
+      }
+    },
+    "tracks": {
+      "files": 50,
+      "frames": 23013,
+      "video_fps": {
+        "minimum": 5.32,
+        "median": 26.77,
+        "maximum": 49.97
+      },
+      "audio_seconds": 926.401,
+      "absolute_end_delta_seconds": {
+        "minimum": 0.004,
+        "median": 0.067,
+        "maximum": 5.223
+      },
+      "absolute_start_delta_seconds": {
+        "minimum": 0.012,
+        "median": 0.035,
+        "maximum": 0.187
+      },
+      "max_video_packet_interval_seconds": 1.802,
+      "median_largest_interval_seconds": 0.323,
+      "end_delta_above_one_second": 7,
+      "ordered_shot_times": 50,
+      "max_long_edge_px": 2560
+    },
+    "frame_comparison": {
+      "recordings": 50,
+      "screenshots": 300,
+      "matched_by_median": 50,
+      "matched_individually": 299
+    },
+    "resources": {
+      "samples": 1304,
+      "cpu_mean": 225.42,
+      "cpu_max": 535.4,
+      "rss_mean_kib": 1012312,
+      "rss_max_kib": 1497680,
+      "net_bytes_in": 1155537364,
+      "net_bytes_out": 13926568,
+      "wall_seconds": 1315.9,
+      "last_sample_seconds": 1315.25
+    },
+    "queue_test": {
+      "jobs_completed_in_memory": 50,
+      "files_read": 350,
+      "expired_recovered": 1,
+      "stale_rejected": 1,
+      "duplicates_on_replay": 0,
+      "original_unchanged": true
+    }
+  },
+  "repeat_after_restart": {
+    "first_run": {
+      "before": {
+        "captures": 50,
+        "files": 350,
+        "videos": 50,
+        "media_bytes": 178613674,
+        "pending": 50,
+        "shows": 50,
+        "publications": 50
+      },
+      "after": {
+        "captures": 50,
+        "files": 350,
+        "videos": 50,
+        "media_bytes": 178613674,
+        "pending": 50,
+        "shows": 51,
+        "publications": 50
+      },
+      "queue_full_exit": 3,
+      "same_reel_shows": 2,
+      "different_times": true,
+      "author_counts": [
+        2,
+        2
+      ],
+      "measurement_counts": [
+        5,
+        5
+      ],
+      "new_jobs": 0,
+      "new_files": 0
+    },
+    "control": {
+      "before": {
+        "captures": 50,
+        "files": 350,
+        "videos": 50,
+        "media_bytes": 149613547,
+        "pending": 50,
+        "shows": 50,
+        "publications": 50
+      },
+      "after": {
+        "captures": 50,
+        "files": 350,
+        "videos": 50,
+        "media_bytes": 149613547,
+        "pending": 50,
+        "shows": 51,
+        "publications": 50
+      },
+      "queue_full_exit": 3,
+      "same_reel_shows": 2,
+      "different_times": true,
+      "author_counts": [
+        2,
+        2
+      ],
+      "measurement_counts": [
+        5,
+        5
+      ],
+      "new_jobs": 0,
+      "new_files": 0
+    }
+  },
+  "targeted_retest": {
+    "attempts": 9,
+    "skipped_after_card_change": 2,
+    "confirmed": 7,
+    "tracks": {
+      "files": 7,
+      "frames": 2004,
+      "video_fps": {
+        "minimum": 14.08,
+        "median": 14.43,
+        "maximum": 14.49
+      },
+      "audio_seconds": 138.462,
+      "absolute_end_delta_seconds": {
+        "minimum": 0.003,
+        "median": 0.023,
+        "maximum": 0.08
+      },
+      "absolute_start_delta_seconds": {
+        "minimum": 0.023,
+        "median": 0.032,
+        "maximum": 0.043
+      },
+      "max_video_packet_interval_seconds": 0.411,
+      "median_largest_interval_seconds": 0.374,
+      "end_delta_above_one_second": 0,
+      "ordered_shot_times": 7,
+      "max_long_edge_px": 960
+    },
+    "frame_comparison": {
+      "recordings": 7,
+      "screenshots": 42,
+      "matched_by_median": 7,
+      "matched_individually": 42
+    },
+    "comparisons": [
+      {
+        "first_position": 4,
+        "initial_audio_minus_video_s": 2.396,
+        "new_audio_minus_video_s": -0.02
+      },
+      {
+        "first_position": 12,
+        "initial_audio_minus_video_s": 1.584,
+        "new_audio_minus_video_s": -0.023
+      },
+      {
+        "first_position": 31,
+        "initial_audio_minus_video_s": 3.571,
+        "new_audio_minus_video_s": -0.08
+      },
+      {
+        "first_position": 32,
+        "initial_audio_minus_video_s": 5.223,
+        "new_audio_minus_video_s": -0.037
+      },
+      {
+        "first_position": 40,
+        "initial_audio_minus_video_s": 1.932,
+        "new_audio_minus_video_s": 0.003
+      },
+      {
+        "first_position": 45,
+        "initial_audio_minus_video_s": 1.051,
+        "new_audio_minus_video_s": -0.036
+      },
+      {
+        "first_position": 46,
+        "initial_audio_minus_video_s": 1.073,
+        "new_audio_minus_video_s": -0.01
+      }
+    ],
+    "queue_test": {
+      "jobs_completed_in_memory": 7,
+      "files_read": 49,
+      "expired_recovered": 1,
+      "stale_rejected": 1,
+      "duplicates_on_replay": 0,
+      "original_unchanged": true
+    }
+  }
+}

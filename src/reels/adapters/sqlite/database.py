@@ -7,7 +7,7 @@ from importlib.resources import files
 from pathlib import Path
 
 _APPLICATION_ID = 0x5245454C  # REEL
-_MIGRATIONS = ("001_storage.sql", "002_jobs.sql")
+_MIGRATIONS = ("001_storage.sql", "002_jobs.sql", "003_collector.sql")
 SCHEMA_VERSION = len(_MIGRATIONS)
 _TABLES = {
     "publications",
@@ -17,6 +17,9 @@ _TABLES = {
     "detail_checks",
     "jobs",
     "job_pauses",
+    "captures",
+    "artifacts",
+    "collector_pause",
 }
 
 
@@ -70,4 +73,22 @@ def open_database(path: Path) -> Iterator[sqlite3.Connection]:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
         _migrate(db)
+        yield db
+
+
+@contextmanager
+def read_database(path: Path) -> Iterator[sqlite3.Connection]:
+    """Проверка не создаёт БД и не переводит старую схему на новую версию."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Нужен существующий файл базы Reels")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, autocommit=True)) as db:
+        db.row_factory = sqlite3.Row
+        if db.execute("PRAGMA application_id").fetchone()[0] != _APPLICATION_ID:
+            raise ValueError("Файл не является базой Reels")
+        if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+            raise ValueError("Для проверки нужна текущая версия базы")
+        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise ValueError("Нарушена целостность базы")
+        if db.execute("PRAGMA foreign_key_check").fetchone():
+            raise ValueError("Нарушены связи между таблицами")
         yield db

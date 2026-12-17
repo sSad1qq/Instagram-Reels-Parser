@@ -11,6 +11,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from reels.adapters.instagram.browser import BrowserStopped, is_feed
 from reels.adapters.instagram.fields import parse_metric, reel_code
+from reels.application.collector import MediaFile
 from reels.application.probe import FRAME_COUNT, Audio, Card, Media, Sample, bind
 
 _READ = files("reels.adapters.instagram").joinpath("card.js").read_text(encoding="utf-8")
@@ -143,12 +144,24 @@ def publication_link(page: Page, expected: Card) -> str | None:
 def capture(
     page: Page, session_id: str, position: int, start: Snapshot
 ) -> tuple[Sample, list[bytes]]:
+    sample, frames = capture_frames(page, session_id, position, start)
+    return sample, [f.data for f in frames]
+
+
+def capture_frames(
+    page: Page, session_id: str, position: int, start: Snapshot, *, span: float = 0
+) -> tuple[Sample, list[MediaFile]]:
     """Короткая покадровая запись плеера и его счётчиков, без остальной страницы."""
     at = datetime.now(UTC)
-    frames: list[bytes] = []
+    frames: list[MediaFile] = []
+    began = monotonic()
     current = start
     for index in range(FRAME_COUNT):
-        if index:
+        if span:
+            # Распределяем шесть кадров по записи, оставляя запас перед концом видео.
+            target = began + span * (index + 0.25) / FRAME_COUNT
+            page.wait_for_timeout(max(0, (target - monotonic()) * 1000))
+        elif index:
             page.wait_for_timeout(300)
         before = read(page)
         if isinstance(before, str) or before.card != start.card:
@@ -160,7 +173,11 @@ def capture(
         if isinstance(after, str) or after.card != before.card:
             return Sample(position, None, "изменение во время захвата"), []
         current = after
-        frames.append(image)
+        clock = round(before.data["clock"] * 1000)
+        frames.append(MediaFile(index + 1, clock, image))
+    if span:
+        # Дожидаемся конца записи до открытия меню, которое может приостановить плеер.
+        page.wait_for_timeout(max(0, (began + span - monotonic()) * 1000))
     sample = bind(session_id, position, at, start.card, current.card, media_check(start, current))
     if sample.observation:
         link = publication_link(page, current.card)

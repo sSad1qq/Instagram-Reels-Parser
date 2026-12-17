@@ -113,7 +113,7 @@ class CliTests(unittest.TestCase):
             self.assertNotEqual(rows[1]["observed_at"], rows[1]["views_at"])
 
             empty = storage("init")
-            self.assertEqual(empty["schema_version"], 2)
+            self.assertEqual(empty["schema_version"], 3)
             self.assertEqual(empty["shows"], 0)
             database = root / "reels.sqlite3"
             self.assertEqual(list(root.iterdir()), [database])
@@ -162,7 +162,7 @@ class CliTests(unittest.TestCase):
             json.loads(result.stdout),
             {
                 "mode": "jobs-demo",
-                "schema_version": 2,
+                "schema_version": 3,
                 "same_job": True,
                 "attempts": 2,
                 "state": "done",
@@ -175,10 +175,45 @@ class CliTests(unittest.TestCase):
 
     def test_unknown_command_does_not_run_demo(self) -> None:
         result = subprocess.run(
-            [sys.executable, "-I", "-m", "reels", "collect"],
+            [sys.executable, "-I", "-m", "reels", "unknown"],
             env={},
             capture_output=True,
             timeout=10,
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, b"")
+
+    def test_collection_rejects_bad_limits_and_links_before_opening_browser(self) -> None:
+        for arguments in (
+            ["--count", "51"],
+            ["--queue-limit", "0"],
+            ["--clip-seconds", "-1"],
+            ["--clip-seconds", "91"],
+            ["--link", "/reels/audio/123/"],
+            ["--link", "https://foreign.invalid/reel/Ab11/"],
+            ["--link", "/reel/Ab11/", "--count", "2"],
+        ):
+            with self.subTest(arguments=arguments), TemporaryDirectory() as work:
+                root = Path(work) / "data"
+                result = subprocess.run(
+                    [sys.executable, "-I", "-m", "reels", "collect", *arguments],
+                    env={"REELS_HOME": str(root)},
+                    capture_output=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, b"")
+                self.assertNotIn(b"Ab11", result.stderr)
+                self.assertFalse(root.exists())
+
+    def test_verify_does_not_create_database_without_collection(self) -> None:
+        with TemporaryDirectory() as work:
+            result = subprocess.run(
+                [sys.executable, "-I", "-m", "reels", "storage", "verify", "--trial", "offline"],
+                env={"REELS_HOME": work},
+                capture_output=True,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(list(Path(work).iterdir()), [])
+            self.assertNotIn(b"Traceback", result.stderr)
