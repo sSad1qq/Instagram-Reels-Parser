@@ -13,10 +13,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import monotonic, sleep
 
-from reels.adapters.sqlite.control import local_command, next_offset, process_update
+from reels.adapters.sqlite.control import local_command, next_offset, process_review, process_update
 from reels.adapters.sqlite.database import open_database
 from reels.adapters.telegram.api import Telegram, TelegramError, TemporaryError, Update
 from reels.application.control import Command, reply
+from reels.application.outbox import Review
 from reels.runtime.locks import collector_active, process_lock
 from reels.runtime.paths import data_root, trial_directory
 
@@ -125,10 +126,18 @@ def poll(
         if event.number < offset:
             continue
         command = event.command(settings.owner, username)
-        status = process_update(db, bot_id, event.number, command)
-        if command is None or status is None:
-            continue
-        text = reply(command, status, active=collector_active(data), trial=settings.trial)
+        if isinstance(command, Review):
+            answer = process_review(db, bot_id, event.number, settings.owner, command)
+            if answer is None:
+                continue
+            text = (f"Тест · {settings.trial}\n" if settings.trial else "") + answer
+            label = "review"
+        else:
+            status = process_update(db, bot_id, event.number, command, owner=settings.owner)
+            if command is None or status is None:
+                continue
+            text = reply(command, status, active=collector_active(data), trial=settings.trial)
+            label = command
         # Состояние уже сохранено. При потере подтверждения не шлём второй ответ.
         try:
             _send(api, settings.owner, text)
@@ -137,7 +146,7 @@ def poll(
             if isinstance(exc, TemporaryError) and exc.retry_after:
                 sleep(exc.retry_after)
         else:
-            print(f"Telegram подтвердил ответ на /{command}.", flush=True)
+            print(f"Telegram подтвердил ответ на /{label}.", flush=True)
 
 
 def _run(root: Path) -> None:
@@ -176,6 +185,7 @@ def _demo() -> None:
             )
             for event in events:
                 command = event.command(7, "demo_bot")
+                assert not isinstance(command, Review)
                 result = process_update(db, 10, event.number, command)
                 if result and command:
                     print(reply(command, result, active=False, trial="demo"))
@@ -191,7 +201,8 @@ def bot(action: str, trial: str | None) -> None:
     if action in ("setup", "run"):
         with process_lock(root / "bot.lock", ValueError("Бот уже запущен")):
             if action == "setup":
-                _setup(root, trial)
+                with process_lock(root / "sender.lock", ValueError("Остановите отправитель")):
+                    _setup(root, trial)
             else:
                 _run(root)
         return

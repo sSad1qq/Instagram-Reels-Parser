@@ -12,6 +12,37 @@ from reels.application.demo import Settings, run_demo
 from reels.application.probe import TARGET
 
 
+def _number(value: str) -> int:
+    number = int(value)
+    if not 0 < number < 2**63:
+        raise argparse.ArgumentTypeError("Нужен положительный номер записи SQLite")
+    return number
+
+
+def _sender_commands(parser: argparse.ArgumentParser) -> None:
+    actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("demo", help="воспроизвести потерю ответа без сети и настроек")
+    actions.add_parser("list", help="последние 50 подтверждённых показов и состояние карточек")
+    enqueue = actions.add_parser("enqueue", help="одобрить один показ без отправки")
+    enqueue.add_argument("--show", type=_number, required=True, help="номер показа из sender list")
+    enqueue.add_argument("--reason", required=True, help="почему выбран этот Reel")
+    preview = actions.add_parser("preview", help="посмотреть сохранённую карточку без сети")
+    preview.add_argument("--id", type=_number, required=True, dest="delivery_id")
+    actions.add_parser("recover", help="передать прерванные попытки на сверку без сети")
+    review = actions.add_parser("review", help="сверить спорные отправки локально")
+    review.add_argument("arguments", nargs="*", help="номер из подсказки или sent/retry и ключ")
+    run = actions.add_parser(
+        "run", help="запустить отправитель для привязанного чата", allow_abbrev=False
+    )
+    run.add_argument("--trial", help="имя теста, обязательное при тестовой привязке")
+    run.add_argument(
+        "--send", action="store_true", required=True, help="разрешить реальную отправку"
+    )
+    target = run.add_mutually_exclusive_group(required=True)
+    target.add_argument("--id", type=_number, dest="delivery_id", help="номер одной карточки")
+    target.add_argument("--all", action="store_true", dest="all_ready", help="вся готовая очередь")
+
+
 def _demo() -> None:
     observation = run_demo(synthetic_observation, Settings())
     data = asdict(observation)
@@ -26,6 +57,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="reels", description="Проверка обработки показа Reels")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("demo", help="обработать один вымышленный показ без сети")
+    _sender_commands(commands.add_parser("sender", help="карточки Reels и журнал отправок"))
     storage = commands.add_parser("storage", help="локальное хранилище SQLite")
     actions = storage.add_subparsers(dest="action", required=True)
     actions.add_parser("init", help="создать или обновить базу в каталоге данных")
@@ -86,6 +118,30 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "demo":
         _demo()
+        return
+    if args.command == "sender":
+        from reels.adapters.telegram.api import TelegramError
+        from reels.runtime.sender import DeliveryBlocked, sender
+
+        try:
+            sender(
+                args.action,
+                show=getattr(args, "show", None),
+                reason=getattr(args, "reason", ""),
+                delivery_id=getattr(args, "delivery_id", None),
+                arguments=" ".join(getattr(args, "arguments", [])),
+                trial=getattr(args, "trial", None),
+                send=getattr(args, "send", False),
+                all_ready=getattr(args, "all_ready", False),
+            )
+        except DeliveryBlocked as exc:
+            parser.exit(3, f"{exc}\n")
+        except (TelegramError, sqlite3.Error, OSError, ValueError) as exc:
+            parser.exit(1, f"Ошибка отправителя — {exc}\n")
+        except KeyboardInterrupt:
+            parser.exit(
+                130, "После остановки выполните reels sender recover и reels sender review.\n"
+            )
         return
     if args.command == "bot":
         from reels.adapters.telegram.api import TelegramError

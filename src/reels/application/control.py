@@ -17,6 +17,7 @@ class Status:
     last: datetime | None
     jobs: dict[str, int]
     paused_stages: int
+    deliveries: dict[str, int]
 
 
 def _source_message(reason: str) -> str:
@@ -39,6 +40,7 @@ def reply(command: Command, status: Status, *, active: bool, trial: str | None) 
                 "/status — состояние и статистика",
                 "/pause — остановиться перед следующим показом",
                 "/resume — снять ручную паузу",
+                "/review — сверить спорные отправки",
             )
         )
         return "\n".join(lines)
@@ -78,4 +80,18 @@ def reply(command: Command, status: Status, *, active: bool, trial: str | None) 
         )
         if status.paused_stages:
             lines.append(f"Этапов обработки на паузе — {status.paused_stages}")
+        cards = status.deliveries
+        lines.extend(
+            (
+                "",
+                "Карточки Reels",
+                f"Ожидают отправки — {cards.get('pending', 0)}",
+                f"Отправляется — {cards.get('sending', 0)}",
+                f"Отправлено — {cards.get('sent', 0)}",
+                f"Отклонено — {cards.get('failed', 0)}",
+                f"Нет подтверждения — {cards.get('unknown', 0)}",
+            )
+        )
+        if cards.get("unknown") or cards.get("failed"):
+            lines.append("Сверить отправки — /review")
     return "\n".join(lines)
