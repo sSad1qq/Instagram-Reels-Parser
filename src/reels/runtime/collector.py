@@ -1,31 +1,41 @@
 """Явный запуск ограниченной партии. Получение следующей карточки только при наличии места."""
 
-import fcntl
 import json
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
+from time import sleep
 from uuid import uuid4
 
 from reels.adapters.instagram.browser import BrowserStopped
 from reels.adapters.instagram.collector import instagram
 from reels.adapters.sqlite.collector import CollectorStore
 from reels.adapters.sqlite.database import open_database
-from reels.application.collector import CLIP_SECONDS, Capture, CollectionPaused, Limits
+from reels.application.collector import CLIP_SECONDS, Capture, CollectionPaused, Limits, ManualPause
 from reels.application.probe import TARGET, Sample, summary
+from reels.runtime.locks import process_lock
 from reels.runtime.paths import trial_directory
 
 
 @contextmanager
 def _exclusive(root: Path) -> Iterator[None]:
     # Одна блокировка для всех запусков с этим профилем, включая тестовые партии.
-    with (root / "collector.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise CollectionPaused("Сборщик уже запущен") from None
+    with process_lock(root / "collector.lock", CollectionPaused("Сборщик уже запущен")):
         yield
+
+
+def _wait_ready(store: CollectorStore, resume: bool) -> None:
+    waiting = False
+    while True:
+        try:
+            store.ready(resume=resume)
+            return
+        except ManualPause as exc:
+            if not waiting:
+                print(exc, flush=True)
+                waiting = True
+            sleep(0.5)
 
 
 def _consume(
@@ -37,7 +47,7 @@ def _consume(
     status = "прервано"
     try:
         for index in range(1, count + 1):
-            store.ready(resume=resume and index == 1)
+            _wait_ready(store, resume and index == 1)
             capture = next(source)
             sample = capture.sample
             if sample.position != index:
@@ -99,7 +109,7 @@ def collect(
     session = uuid4().hex
     with _exclusive(root):
         data = trial_directory(root, trial)
-        with open_database(data / "reels.sqlite3") as db:
+        with process_lock(data / "collector.active"), open_database(data / "reels.sqlite3") as db:
             store = CollectorStore(db, data, limits or Limits())
             source = instagram(
                 root,

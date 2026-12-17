@@ -592,3 +592,57 @@ class BrowserTests(unittest.TestCase):
             self.assertEqual(result["jobs_created"], 1)
             self.assertEqual(result["video_files"], 0)
             self.assertEqual(result["files_created"], 6)
+
+    def test_owner_pause_before_scroll_can_resume_same_batch(self) -> None:
+        from collections.abc import Iterator
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from playwright.sync_api import sync_playwright
+
+        from reels.adapters.instagram.collector import from_browser
+        from reels.adapters.sqlite.collector import CollectorStore
+        from reels.adapters.sqlite.control import local_command, process_update
+        from reels.adapters.sqlite.database import open_database
+        from reels.application.collector import Capture, Limits
+        from reels.runtime.collector import _consume
+
+        fixture = (Path(__file__).parents[1] / "fixtures" / "feed.html").read_text()
+        body = fixture + "<script>window.MediaRecorder = undefined;</script>"
+        with (
+            TemporaryDirectory() as work,
+            open_database(Path(work) / "trial.db") as db,
+            open_database(Path(work) / "trial.db") as owner,
+            sync_playwright() as pw,
+            pw.chromium.launch() as browser,
+            browser.new_context(offline=True) as ctx,
+            redirect_stdout(StringIO()) as log,
+        ):
+            ctx.route("**/*", lambda route: route.fulfill(content_type="text/html", body=body))
+            store = CollectorStore(db, Path(work), Limits())
+
+            def source() -> Iterator[Capture]:
+                cards = from_browser(ctx, "run", code=None, extended=False, seconds=2)
+                first = next(cards)
+                process_update(owner, 1, 21, "pause")
+                yield first
+                yield next(cards)
+
+            def waiting(seconds: float) -> None:
+                self.assertEqual(ctx.pages[0].evaluate("position"), 1)
+                self.assertFalse(db.in_transaction)
+                status = local_command(owner, "status")
+                self.assertFalse(status.enabled)
+                self.assertEqual((status.shows, status.jobs), (1, {"pending": 1}))
+                process_update(owner, 1, 22, "resume")
+
+            with patch("reels.runtime.collector.sleep", side_effect=waiting) as wait:
+                _consume(store, "run", source(), 2, False)
+            wait.assert_called_once()
+            self.assertEqual(ctx.pages[0].evaluate("position"), 2)
+            self.assertEqual(store.backlog(), 2)
+            self.assertIn("Ожидаю /resume", log.getvalue())
+            browser.close()
+            self.assertEqual(local_command(owner, "status").shows, 2)

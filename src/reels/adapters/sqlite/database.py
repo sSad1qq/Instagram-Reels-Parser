@@ -7,7 +7,7 @@ from importlib.resources import files
 from pathlib import Path
 
 _APPLICATION_ID = 0x5245454C  # REEL
-_MIGRATIONS = ("001_storage.sql", "002_jobs.sql", "003_collector.sql")
+_MIGRATIONS = ("001_storage.sql", "002_jobs.sql", "003_collector.sql", "004_bot_control.sql")
 SCHEMA_VERSION = len(_MIGRATIONS)
 _TABLES = {
     "publications",
@@ -20,6 +20,8 @@ _TABLES = {
     "captures",
     "artifacts",
     "collector_pause",
+    "control_settings",
+    "bot_updates",
 }
 
 

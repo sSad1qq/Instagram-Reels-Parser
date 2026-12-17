@@ -36,6 +36,19 @@ def main() -> None:
     jobs.add_subparsers(dest="action", required=True).add_parser(
         "demo", help="проверить возврат просроченного задания во временной базе"
     )
+    control = commands.add_parser("bot", help="управление сбором через Telegram или локально")
+    controls = control.add_subparsers(dest="action", required=True)
+    controls.add_parser("demo", help="проверить команды на временной базе без сети")
+    controls.add_parser("run", help="слушать команды в привязанном личном чате")
+    for name, description in (
+        ("setup", "привязать чат через скрытый ввод токена"),
+        ("status", "показать состояние локально"),
+        ("pause", "поставить сбор на ручную паузу локально"),
+        ("resume", "снять ручную паузу локально"),
+    ):
+        controls.add_parser(name, help=description).add_argument(
+            "--trial", help="имя теста вместо рабочей базы"
+        )
     login = commands.add_parser(
         "login", help="открыть отдельное окно для ручного входа в Instagram"
     )
@@ -73,6 +86,17 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "demo":
         _demo()
+        return
+    if args.command == "bot":
+        from reels.adapters.telegram.api import TelegramError
+        from reels.runtime.bot import bot
+
+        try:
+            bot(args.action, getattr(args, "trial", None))
+        except (TelegramError, sqlite3.Error, OSError, ValueError) as exc:
+            parser.exit(1, f"Ошибка управления — {exc}\n")
+        except KeyboardInterrupt:
+            parser.exit(130, "Бот остановлен.\n")
         return
     if args.command in ("storage", "jobs"):
         from reels.runtime.jobs import jobs_demo
