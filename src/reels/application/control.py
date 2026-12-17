@@ -18,6 +18,7 @@ class Status:
     jobs: dict[str, int]
     paused_stages: int
     deliveries: dict[str, int]
+    ratings: dict[str, int]
 
 
 def _source_message(reason: str) -> str:
@@ -41,6 +42,9 @@ def reply(command: Command, status: Status, *, active: bool, trial: str | None) 
                 "/pause — остановиться перед следующим показом",
                 "/resume — снять ручную паузу",
                 "/review — сверить спорные отправки",
+                "/review reels — оценить следующий ролик",
+                "Пришли ссылку на Reel для оценки или /example ССЫЛКА заметка.",
+                "Чтобы изменить оценку, нажми другую кнопку под роликом.",
             )
         )
         return "\n".join(lines)
@@ -94,4 +98,17 @@ def reply(command: Command, status: Status, *, active: bool, trial: str | None) 
         )
         if cards.get("unknown") or cards.get("failed"):
             lines.append("Сверить отправки — /review")
+        ratings = status.ratings
+        if ratings:
+            lines.extend(
+                (
+                    "",
+                    "Оценки роликов",
+                    f"Подходит — {ratings.get('yes', 0)}",
+                    f"Мимо — {ratings.get('no', 0)}",
+                    f"Не уверен — {ratings.get('unsure', 0)}",
+                    f"Без оценки — {ratings.get('unrated', 0)}",
+                    "Ручная оценка — /review reels",
+                )
+            )
     return "\n".join(lines)

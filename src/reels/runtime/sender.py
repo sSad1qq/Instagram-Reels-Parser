@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,11 +10,13 @@ from time import sleep
 
 from reels.adapters.instagram.fields import reel_url
 from reels.adapters.sqlite.control import review
-from reels.adapters.sqlite.database import SCHEMA_VERSION, open_database
+from reels.adapters.sqlite.database import SCHEMA_VERSION, open_database, transaction
+from reels.adapters.sqlite.feedback import Feedback
 from reels.adapters.sqlite.outbox import Outbox
 from reels.adapters.sqlite.storage import save_sample
 from reels.adapters.synthetic import synthetic_observation
 from reels.adapters.telegram.api import Telegram, TelegramError, TemporaryError
+from reels.application.feedback import Card
 from reels.application.outbox import Delivery, parse_review
 from reels.application.probe import Sample
 from reels.runtime.bot import Settings
@@ -26,15 +28,22 @@ class DeliveryBlocked(Exception):
     """Запрос отложен или требуется решение владельца."""
 
 
+@dataclass(frozen=True)
+class SentCard:
+    bot_id: int
+    message_id: int
+    card: Card
+
+
 def send_one(
-    outbox: Outbox, send: Callable[[Delivery], int], delivery_id: int | None = None
+    outbox: Outbox, send: Callable[[Delivery], int | SentCard], delivery_id: int | None = None
 ) -> Delivery | None:
     delivery = outbox.claim(delivery_id)
     if delivery is None:
         return None
     try:
         # Единственный сетевой вызов. К этому моменту sending уже виден другим процессам.
-        number = send(delivery)
+        receipt = send(delivery)
     except TemporaryError as exc:
         if exc.retry_after:
             return outbox.finish(delivery, "rate_limited", retry_after=exc.retry_after)
@@ -44,7 +53,16 @@ def send_one(
     except BaseException:
         outbox.finish(delivery, "interrupted")
         raise
-    return outbox.finish(delivery, "sent", message_id=number)
+    if isinstance(receipt, SentCard):
+        with transaction(outbox.db):
+            if receipt.card.code != delivery.reel_code:
+                raise ValueError("Кнопки принадлежат другому ролику")
+            saved = outbox.finish(delivery, "sent", message_id=receipt.message_id)
+            Feedback(outbox.db, outbox.recipient).bind(
+                receipt.card, receipt.bot_id, receipt.message_id
+            )
+            return saved
+    return outbox.finish(delivery, "sent", message_id=receipt)
 
 
 def _demo() -> None:
@@ -89,8 +107,10 @@ def _summary(delivery: Delivery) -> str:
 def _run(outbox: Outbox, settings: Settings, delivery_id: int | None) -> None:
     api = Telegram(settings.token)
 
-    def send(delivery: Delivery) -> int:
-        return api.send(settings.owner, delivery.text, url=reel_url(delivery.reel_code))
+    def send(delivery: Delivery) -> SentCard:
+        card = Feedback(outbox.db, settings.owner).card(delivery.reel_code)
+        number = api.send(settings.owner, delivery.text, card=card)
+        return SentCard(api.bot_id, number, card)
 
     while True:
         result = send_one(outbox, send, delivery_id)

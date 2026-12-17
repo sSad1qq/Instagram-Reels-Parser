@@ -9,7 +9,9 @@ from dataclasses import dataclass, field
 from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
 
+from reels.adapters.telegram.feedback import example, keyboard, review_request
 from reels.application.control import Command
+from reels.application.feedback import Card, Request
 from reels.application.outbox import Review, parse_review
 
 
@@ -24,20 +26,35 @@ class TemporaryError(TelegramError):
 
 
 @dataclass(frozen=True)
+class Callback:
+    query_id: str = field(repr=False)
+    bot_id: int
+    message_id: int
+    data: str = field(repr=False)
+    markup: object = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
 class Update:
     number: int
     sender: int | None = None
     text: str = field(default="", repr=False)
+    callback: Callback | None = None
 
-    def command(self, owner: int, username: str) -> Command | Review | None:
+    def command(self, owner: int, username: str) -> Command | Review | Request | None:
         if self.sender != owner:
             return None
-        command, _, arguments = self.text.strip().partition(" ")
+        text = self.text.strip()
+        if not text.startswith("/"):
+            return example(text, explicit=False)
+        command, _, arguments = text.partition(" ")
         name, at, target = command.partition("@")
         if at and target.lower() != username.lower():
             return None
         if name == "/review":
-            return parse_review(arguments)
+            return review_request(arguments) or parse_review(arguments)
+        if name == "/example":
+            return example(arguments, explicit=True)
         if arguments:
             return None
         match name:
@@ -58,12 +75,16 @@ def _update(item: object) -> Update:
     number = item.get("update_id")
     if type(number) is not int or not 0 <= number < 2**63 - 1:
         raise TelegramError("Некорректный номер события Telegram")
-    msg = item.get("message")
+    query = item.get("callback_query")
+    if query is not None and (not isinstance(query, dict) or "message" in item):
+        return Update(number)
+    msg = query.get("message") if query is not None else item.get("message")
     if not isinstance(msg, dict) or any(
         key in msg for key in ("forward_origin", "forward_date", "via_bot", "sender_chat")
     ):
         return Update(number)
-    chat, author, text = msg.get("chat"), msg.get("from"), msg.get("text")
+    chat, text = msg.get("chat"), msg.get("text")
+    author = (query if query is not None else msg).get("from")
     if (
         isinstance(chat, dict)
         and chat.get("type") == "private"
@@ -71,10 +92,27 @@ def _update(item: object) -> Update:
         and isinstance(author, dict)
         and author.get("is_bot") is False
         and type(author.get("id")) is int
-        and 0 < author["id"] == chat["id"]
-        and isinstance(text, str)
+        and 0 < author["id"] == chat["id"] < 2**63
     ):
-        return Update(number, author["id"], text)
+        if query is None:
+            return Update(number, author["id"], text) if isinstance(text, str) else Update(number)
+        source, message_id = msg.get("from"), msg.get("message_id")
+        query_id, data = query.get("id"), query.get("data")
+        if (
+            isinstance(source, dict)
+            and source.get("is_bot") is True
+            and type(source.get("id")) is int
+            and 0 < source["id"] < 2**63
+            and type(message_id) is int
+            and 0 < message_id < 2**63
+            and msg.get("date") != 0
+            and isinstance(query_id, str)
+            and 0 < len(query_id) <= 256
+            and isinstance(data, str)
+            and "game_short_name" not in query
+        ):
+            callback = Callback(query_id, source["id"], message_id, data, msg.get("reply_markup"))
+            return Update(number, author["id"], callback=callback)
     return Update(number)
 
 
@@ -94,6 +132,10 @@ class Telegram:
             raise TelegramError("Проверьте формат токена BotFather")
         self._token = token
         self._context = _tls_context()
+
+    @property
+    def bot_id(self) -> int:
+        return int(self._token.partition(":")[0])
 
     def _post(self, method: str, data: dict[str, object], timeout: int = 15) -> object:
         try:
@@ -167,19 +209,51 @@ class Telegram:
     def updates(self, offset: int, timeout: int = 25) -> list[Update]:
         result = self._post(
             "getUpdates",
-            {"offset": offset, "timeout": timeout, "limit": 20, "allowed_updates": ["message"]},
+            {
+                "offset": offset,
+                "timeout": timeout,
+                "limit": 20,
+                "allowed_updates": ["message", "callback_query"],
+            },
             timeout + 10,
         )
         if not isinstance(result, list):
             raise TemporaryError()
         return sorted((_update(item) for item in result), key=lambda update: update.number)
 
-    def send(self, owner: int, text: str, *, url: str | None = None) -> int:
+    def answer(self, query_id: str, text: str, *, alert: bool) -> None:
+        result = self._post(
+            "answerCallbackQuery",
+            {
+                "callback_query_id": query_id,
+                "text": text[:200],
+                "show_alert": alert,
+            },
+        )
+        if result is not True:
+            raise TemporaryError()
+
+    def edit(self, owner: int, message_id: int, card: Card) -> None:
+        result = self._post(
+            "editMessageReplyMarkup",
+            {
+                "chat_id": owner,
+                "message_id": message_id,
+                "reply_markup": keyboard(card),
+            },
+        )
+        if self._receipt(result, owner) != message_id:
+            raise TemporaryError()
+
+    def send(self, owner: int, text: str, *, card: Card | None = None) -> int:
         data: dict[str, object] = {"chat_id": owner, "text": text}
-        if url is not None:
+        if card is not None:
             data["link_preview_options"] = {"is_disabled": True}
-            data["reply_markup"] = {"inline_keyboard": [[{"text": "Открыть Reel", "url": url}]]}
-        result = self._post("sendMessage", data)
+            data["reply_markup"] = keyboard(card)
+        return self._receipt(self._post("sendMessage", data), owner)
+
+    @staticmethod
+    def _receipt(result: object, owner: int) -> int:
         if not isinstance(result, dict):
             raise TemporaryError()
         number = result.get("message_id")

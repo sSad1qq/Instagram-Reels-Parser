@@ -13,6 +13,7 @@ _MIGRATIONS = (
     "003_collector.sql",
     "004_bot_control.sql",
     "005_outbox.sql",
+    "006_feedback.sql",
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 _TABLES = {
@@ -30,6 +31,9 @@ _TABLES = {
     "bot_updates",
     "deliveries",
     "delivery_attempts",
+    "feedback_items",
+    "feedback_messages",
+    "feedback_events",
 }
 
 
