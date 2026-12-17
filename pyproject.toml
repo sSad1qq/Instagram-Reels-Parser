@@ -16,6 +16,12 @@ dependencies = []
 reels = "reels.runtime.cli:main"
 
 [project.optional-dependencies]
+media = [
+    "av>=14,<20",
+    "faster-whisper>=1.1,<2",
+    "numpy>=2,<3",
+    "pillow>=11,<14",
+]
 probe = [
     "playwright>=1.55,<2",
 ]

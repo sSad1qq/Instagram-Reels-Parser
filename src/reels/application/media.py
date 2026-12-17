@@ -1,0 +1,97 @@
+"""Данные между очередью, локальными обработчиками и будущим отбором."""
+
+import math
+import re
+import struct
+import unicodedata
+from collections.abc import Iterable
+from dataclasses import dataclass
+from hashlib import blake2b
+from pathlib import Path
+from typing import Literal
+
+from reels.application.jobs import JobSpec
+
+FEATURE_VERSION = "rgb-edges8-ngrams-v1"
+SPEECH_VERSION = "whisper-small-int8-vad-v1"
+
+
+class InvalidCapture(Exception):
+    """Для продолжения нужны исправные исходники."""
+
+
+class ModelUnavailable(ValueError):
+    """Нет локальной модели. Задание останется в очереди."""
+
+
+class RecognitionError(Exception):
+    """Ошибка распознавания не означает отсутствие речи."""
+
+
+@dataclass(frozen=True)
+class TimedFile:
+    number: int
+    time_ms: int
+    path: Path
+
+
+@dataclass(frozen=True)
+class Source:
+    frames: tuple[TimedFile, ...]
+    caption: str | None
+    clip: TimedFile | None
+    has_audio: bool
+
+
+@dataclass(frozen=True)
+class Features:
+    frames: dict[int, bytes]
+    caption: bytes | None
+    video_frames: int
+    audio_available: bool
+
+
+@dataclass(frozen=True)
+class Segment:
+    start_ms: int
+    end_ms: int
+    text: str
+
+
+@dataclass(frozen=True)
+class Transcript:
+    status: Literal["speech", "silence", "no_speech", "unavailable"]
+    segments: tuple[Segment, ...] = ()
+
+
+def speech_spec(code: str, capture_id: str) -> JobSpec:
+    # Исправление оценки в Telegram не меняет ни запись, ни версию распознавания.
+    return JobSpec("speech", code, {"capture": capture_id, "version": SPEECH_VERSION})
+
+
+def pack_vector(values: Iterable[float]) -> bytes:
+    """Единичный вектор float32, формат не зависит от архитектуры компьютера."""
+    data = list(values)
+    norm = math.hypot(*data)
+    if not norm or not math.isfinite(norm):
+        raise ValueError("Нет пригодных признаков")
+    return struct.pack(f"<{len(data)}f", *(x / norm for x in data))
+
+
+def unpack_vector(data: bytes) -> tuple[float, ...]:
+    return struct.unpack(f"<{len(data) // 4}f", data)
+
+
+def caption_vector(caption: str | None) -> bytes | None:
+    """Слова и триграммы. Общий словарь для разных запусков не нужен."""
+    words = re.findall(r"\w+", unicodedata.normalize("NFKC", caption or "").casefold())
+    if not words:
+        return None
+    bins = [0.0] * 1024
+    for word in words:
+        padded = f" {word} "
+        for token in [word, *(padded[i : i + 3] for i in range(len(word)))]:
+            digest = blake2b(token.encode(), digest_size=2).digest()
+            key = int.from_bytes(digest)
+            bins[key % len(bins)] += 1 if key & 0x8000 else -1
+    return pack_vector(bins) if any(bins) else None

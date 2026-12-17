@@ -103,7 +103,7 @@ class JobQueue:
             (MAX_ATTEMPTS, MAX_ATTEMPTS, now, now),
         ).rowcount
 
-    def claim(self, stage: str, *, lease_seconds: int) -> Lease | None:
+    def claim(self, stage: str, *, lease_seconds: int, job_id: int | None = None) -> Lease | None:
         """Выдача должна завершиться до начала обработки и любых внешних вызовов."""
         if self.db.in_transaction:
             raise RuntimeError("Выдача задания требует отдельной транзакции")
@@ -116,8 +116,9 @@ class JobQueue:
             row = self.db.execute(
                 """SELECT * FROM jobs
                    WHERE stage = ? AND state = 'pending' AND available_at_ms <= ?
+                     AND (? IS NULL OR id = ?)
                    ORDER BY available_at_ms, id LIMIT 1""",
-                (stage, now),
+                (stage, now, job_id, job_id),
             ).fetchone()
             if row is None:
                 return None
@@ -201,6 +202,17 @@ class JobQueue:
                 (self.clock_ms(), job_id),
             )
             return changed.rowcount == 1
+
+    def release(self, lease: Lease) -> None:
+        """Условие запуска изменилось до обработки. Вернуть выдачу без штрафа."""
+        with transaction(self.db):
+            now = self.clock_ms()
+            self._active(lease, now)
+            self.db.execute(
+                """UPDATE jobs SET state = 'pending', lease_until_ms = NULL,
+                       available_at_ms = ?, attempts = attempts - 1 WHERE id = ?""",
+                (now, lease.job_id),
+            )
 
     def pause(self, lease: Lease, reason: PauseReason) -> None:
         """Остановить выдачу всего этапа и вернуть текущую попытку без штрафа."""

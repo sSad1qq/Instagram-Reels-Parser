@@ -42,6 +42,20 @@ def verify_file(folder: Path, capture_id: str, file: Artifact) -> Path:
     return path
 
 
+def cleanup_files(
+    folder: Path, key: str, items: list[Artifact], *, resuming: bool
+) -> tuple[Path, list[Path]]:
+    """Не трогаем чужие файлы, ссылки и изменившиеся данные. Допускаем прерванное удаление."""
+    group = _path(folder, key, 0).parent
+    expected = {_path(folder, key, item.number): item for item in items}
+    if resuming and not group.exists():
+        return group, []
+    actual = set(group.iterdir())
+    if actual - expected.keys() or (not resuming and actual != expected.keys()):
+        raise ValueError("Состав каталога отличается от реестра")
+    return group, [verify_file(folder, key, expected[path]) for path in actual]
+
+
 def check_space(folder: Path, required: int = 0) -> None:
     if shutil.disk_usage(folder).free < _RESERVE + required:
         raise CollectionPaused("Мало свободного места на диске")
