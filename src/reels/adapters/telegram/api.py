@@ -10,6 +10,7 @@ from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
 
 from reels.application.control import Command
+from reels.application.outbox import Review, parse_review
 
 
 class TelegramError(Exception):
@@ -28,11 +29,16 @@ class Update:
     sender: int | None = None
     text: str = field(default="", repr=False)
 
-    def command(self, owner: int, username: str) -> Command | None:
+    def command(self, owner: int, username: str) -> Command | Review | None:
         if self.sender != owner:
             return None
-        name, at, target = self.text.strip().partition("@")
+        command, _, arguments = self.text.strip().partition(" ")
+        name, at, target = command.partition("@")
         if at and target.lower() != username.lower():
+            return None
+        if name == "/review":
+            return parse_review(arguments)
+        if arguments:
             return None
         match name:
             case "/pause":
@@ -115,13 +121,30 @@ class Telegram:
             raise TemporaryError() from None
         if not isinstance(result, dict):
             raise TemporaryError()
-        if status == 200 and result.get("ok") is True and "result" in result:
+        if (
+            status == 200
+            and result.get("ok") is True
+            and "result" in result
+            and "error_code" not in result
+        ):
             return result["result"]
-        code = result.get("error_code", status)
+        # Несогласованный ответ нельзя принимать за доказательство отказа в доставке.
+        code = result.get("error_code")
+        if (
+            result.get("ok") is not False
+            or "result" in result
+            or type(code) is not int
+            or code != status
+            or not 400 <= status < 500
+            or status == 408
+        ):
+            raise TemporaryError()
         if code == 429:
             params = result.get("parameters")
             wait = params.get("retry_after") if isinstance(params, dict) else None
-            raise TemporaryError(wait if type(wait) is int and wait > 0 else 5)
+            if wait is not None and (type(wait) is not int or not 0 < wait <= 2**31 - 1):
+                raise TemporaryError()
+            raise TemporaryError(wait or 5)
         if code == 409:
             raise TelegramError("Остановите другой опрос этого бота или проверьте webhook")
         if code in (401, 404):
@@ -151,7 +174,23 @@ class Telegram:
             raise TemporaryError()
         return sorted((_update(item) for item in result), key=lambda update: update.number)
 
-    def send(self, owner: int, text: str) -> None:
-        result = self._post("sendMessage", {"chat_id": owner, "text": text})
-        if not isinstance(result, dict) or type(result.get("message_id")) is not int:
+    def send(self, owner: int, text: str, *, url: str | None = None) -> int:
+        data: dict[str, object] = {"chat_id": owner, "text": text}
+        if url is not None:
+            data["link_preview_options"] = {"is_disabled": True}
+            data["reply_markup"] = {"inline_keyboard": [[{"text": "Открыть Reel", "url": url}]]}
+        result = self._post("sendMessage", data)
+        if not isinstance(result, dict):
             raise TemporaryError()
+        number = result.get("message_id")
+        chat = result.get("chat")
+        if (
+            type(number) is not int
+            or not 0 < number < 2**63
+            or not isinstance(chat, dict)
+            or chat.get("type") != "private"
+            or type(chat.get("id")) is not int
+            or chat["id"] != owner
+        ):
+            raise TemporaryError()
+        return number

@@ -28,6 +28,14 @@ def reel_code(href: str) -> str | None:
     return match[1]
 
 
+def reel_url(code: str) -> str:
+    # Не переносим параметры исходной ссылки, например данные о том, кто поделился Reel.
+    url = f"https://www.instagram.com/reel/{code}/"
+    if len(code) > 128 or reel_code(url) != code:
+        raise ValueError("Недопустимый код Reel")
+    return url
+
+
 def parse_metric(text: str | None) -> Metric | None:
     if not text:
         return None
