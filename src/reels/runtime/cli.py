@@ -27,6 +27,10 @@ def main() -> None:
     actions = storage.add_subparsers(dest="action", required=True)
     actions.add_parser("init", help="создать или обновить базу в каталоге данных")
     actions.add_parser("demo", help="проверить два показа в отдельной временной базе")
+    jobs = commands.add_parser("jobs", help="очередь заданий SQLite")
+    jobs.add_subparsers(dest="action", required=True).add_parser(
+        "demo", help="проверить возврат просроченного задания во временной базе"
+    )
     login = commands.add_parser(
         "login", help="открыть отдельное окно для ручного входа в Instagram"
     )
@@ -50,13 +54,17 @@ def main() -> None:
     if args.command == "demo":
         _demo()
         return
-    if args.command == "storage":
+    if args.command in ("storage", "jobs"):
         from sqlite3 import Error
 
+        from reels.runtime.jobs import jobs_demo
         from reels.runtime.storage import init_storage, storage_demo
 
         try:
-            result = init_storage() if args.action == "init" else storage_demo()
+            if args.command == "jobs":
+                result = jobs_demo()
+            else:
+                result = init_storage() if args.action == "init" else storage_demo()
             print(json.dumps(result, ensure_ascii=False))
         except (Error, OSError, ValueError) as exc:
             parser.exit(1, f"Ошибка хранилища — {exc}\n")

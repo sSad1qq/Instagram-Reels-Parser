@@ -113,7 +113,7 @@ class CliTests(unittest.TestCase):
             self.assertNotEqual(rows[1]["observed_at"], rows[1]["views_at"])
 
             empty = storage("init")
-            self.assertEqual(empty["schema_version"], 1)
+            self.assertEqual(empty["schema_version"], 2)
             self.assertEqual(empty["shows"], 0)
             database = root / "reels.sqlite3"
             self.assertEqual(list(root.iterdir()), [database])
@@ -144,6 +144,34 @@ class CliTests(unittest.TestCase):
             self.assertEqual(database.read_bytes(), b"not a database")
             self.assertFalse((repo / "local").exists())
             self.assertFalse((root / "relative").exists())
+
+    def test_jobs_demo_uses_only_temporary_database(self) -> None:
+        with TemporaryDirectory() as workdir:
+            result = subprocess.run(
+                [sys.executable, "-I", "-m", "reels", "jobs", "demo"],
+                cwd=workdir,
+                env={"REELS_HOME": str(Path(workdir) / "data")},
+                check=True,
+                capture_output=True,
+                encoding="utf-8",
+                timeout=10,
+            )
+            self.assertEqual(list(Path(workdir).iterdir()), [])
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(
+            json.loads(result.stdout),
+            {
+                "mode": "jobs-demo",
+                "schema_version": 2,
+                "same_job": True,
+                "attempts": 2,
+                "state": "done",
+                "result_id": "frames-2",
+                "late_rejected": True,
+                "next_stage": "judge",
+                "next_state": "pending",
+            },
+        )
 
     def test_unknown_command_does_not_run_demo(self) -> None:
         result = subprocess.run(
