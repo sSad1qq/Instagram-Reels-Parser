@@ -1,12 +1,16 @@
 import sqlite3
 import unittest
 from contextlib import closing
+from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from reels.adapters.sqlite import database
 from reels.adapters.sqlite.database import open_database
+from reels.adapters.sqlite.storage import load_sample, save_sample
+from reels.adapters.synthetic import synthetic_observation
+from reels.application.probe import Sample
 
 
 class DatabaseTests(unittest.TestCase):
@@ -17,13 +21,43 @@ class DatabaseTests(unittest.TestCase):
         self.path.touch()
         for _ in range(2):
             with open_database(self.path) as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
                 self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
                 self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
                 with self.assertRaises(sqlite3.IntegrityError):
                     db.execute("INSERT INTO show_authors VALUES (1, 0, 'test')")
             with self.assertRaises(sqlite3.ProgrammingError):
                 db.execute("SELECT 1")
+
+    def test_upgrade_v1_preserves_show_even_after_failed_migration(self) -> None:
+        feed = synthetic_observation()
+        sample = Sample(1, feed, None)
+        first = files("reels.adapters.sqlite").joinpath("001_storage.sql")
+        with closing(sqlite3.connect(self.path, autocommit=True)) as db:
+            db.executescript(first.read_text(encoding="utf-8"))
+            db.execute("PRAGMA application_id = 0x5245454C")
+            db.execute("PRAGMA user_version = 1")
+            save_sample(db, feed.session_id, sample)
+
+        before = self.path.read_bytes()
+        broken = self.path.parent / "broken.sql"
+        broken.write_text("CREATE TABLE jobs (id INTEGER); INVALID SQL;", encoding="utf-8")
+        with (
+            patch.object(database, "_MIGRATIONS", (first.name, broken.name)),
+            patch.object(database, "files", return_value=self.path.parent),
+            self.assertRaises(sqlite3.OperationalError),
+            open_database(self.path),
+        ):
+            self.fail("Открыта частично обновлённая база")
+        self.assertEqual(self.path.read_bytes(), before)
+
+        for _ in range(2):
+            with open_database(self.path) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+                self.assertEqual(load_sample(db, feed.session_id, 1), sample)
+                self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT count(*) FROM job_pauses").fetchone()[0], 0)
+                self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_new_file_is_private_and_symlinks_are_rejected(self) -> None:
         with open_database(self.path):
