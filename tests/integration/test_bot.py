@@ -176,7 +176,12 @@ class TelegramTests(unittest.TestCase):
             self.assertEqual((method, url), ("POST", f"/bot{TOKEN}/getUpdates"))
             self.assertEqual(
                 json.loads(body),
-                {"offset": 45, "limit": 20, "timeout": 25, "allowed_updates": ["message"]},
+                {
+                    "offset": 45,
+                    "limit": 20,
+                    "timeout": 25,
+                    "allowed_updates": ["message", "callback_query"],
+                },
             )
             conn.close.assert_called_once()
             for code in (401, 409, 429, 500):

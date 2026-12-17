@@ -58,6 +58,12 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("demo", help="обработать один вымышленный показ без сети")
     _sender_commands(commands.add_parser("sender", help="карточки Reels и журнал отправок"))
+    feedback = commands.add_parser("feedback", help="оценки владельца и ручная проверка")
+    forms = feedback.add_subparsers(dest="action", required=True)
+    forms.add_parser("demo", help="исправить оценку на временной базе без Telegram")
+    mark = forms.add_parser("review", help="предложить показ для оценки через /review reels")
+    mark.add_argument("--show", type=_number, required=True, help="номер показа из sender list")
+    mark.add_argument("--trial", help="имя теста, обязательное при тестовой привязке")
     storage = commands.add_parser("storage", help="локальное хранилище SQLite")
     actions = storage.add_subparsers(dest="action", required=True)
     actions.add_parser("init", help="создать или обновить базу в каталоге данных")
@@ -118,6 +124,17 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "demo":
         _demo()
+        return
+    if args.command == "feedback":
+        from reels.runtime.feedback import feedback_demo, request_review
+
+        try:
+            if args.action == "demo":
+                print(json.dumps(feedback_demo(), ensure_ascii=False))
+            else:
+                request_review(args.show, args.trial)
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            parser.exit(1, f"Ошибка ручной проверки — {exc}\n")
         return
     if args.command == "sender":
         from reels.adapters.telegram.api import TelegramError

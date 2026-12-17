@@ -18,6 +18,7 @@ from reels.adapters.sqlite.control import collection_enabled, next_offset
 from reels.adapters.sqlite.database import open_database
 from reels.adapters.sqlite.outbox import Outbox
 from reels.adapters.telegram.api import Telegram, TemporaryError, Update
+from reels.application.feedback import Card
 from reels.runtime.bot import Settings, poll
 from reels.runtime.cli import main
 from reels.runtime.sender import sender
@@ -27,7 +28,7 @@ from .test_outbox import show
 
 
 def _blocked_sender(root: Path, pipe: Connection) -> None:
-    def wait(owner: int, text: str, *, url: str) -> int:
+    def wait(owner: int, text: str, *, card: Card) -> int:
         pipe.send("sending")
         Event().wait(30)
         raise TimeoutError
@@ -119,10 +120,15 @@ class SenderTests(unittest.TestCase):
             self.assertIn("Одобрено вручную", body["text"])
             self.assertNotIn("parse_mode", body)
             self.assertTrue(body["link_preview_options"]["is_disabled"])
+            rows = body["reply_markup"]["inline_keyboard"]
+            self.assertEqual(len(rows), 2)
             self.assertEqual(
-                body["reply_markup"]["inline_keyboard"],
-                [[{"text": "Открыть Reel", "url": "https://www.instagram.com/reel/Demo_01x/"}]],
+                rows[0],
+                [{"text": "Открыть Reel", "url": "https://www.instagram.com/reel/Demo_01x/"}],
             )
+            self.assertEqual([b["text"] for b in rows[1]], ["Подходит", "Мимо", "Не уверен"])
+            for button in rows[1]:
+                self.assertLessEqual(len(button["callback_data"].encode()), 64)
         with open_database(self.path) as db:
             box = Outbox(db, OWNER)
             self.assertEqual(box.get(1).message_id, 700)

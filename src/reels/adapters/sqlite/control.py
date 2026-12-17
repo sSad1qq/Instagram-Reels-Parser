@@ -4,8 +4,10 @@ import sqlite3
 from datetime import UTC, datetime
 
 from reels.adapters.sqlite.database import transaction
+from reels.adapters.sqlite.feedback import Feedback
 from reels.adapters.sqlite.outbox import Outbox
 from reels.application.control import Command, Status
+from reels.application.feedback import REVIEW_HINT, Answer, Choice, Request
 from reels.application.outbox import Review, review_text
 
 
@@ -37,6 +39,13 @@ def _status(db: sqlite3.Connection, owner: int | None) -> Status:
                 (owner, owner),
             )
         ),
+        ratings=dict(
+            db.execute(
+                """SELECT coalesce(rating, 'unrated'), count(*) FROM current_feedback
+                   WHERE ? IS NULL OR recipient_id = ? GROUP BY rating""",
+                (owner, owner),
+            )
+        ),
     )
 
 
@@ -64,15 +73,13 @@ def next_offset(db: sqlite3.Connection, bot_id: int) -> int:
     return int(row[0]) + 1 if row and row[1] else 0
 
 
-def _record(db: sqlite3.Connection, bot_id: int, update_id: int, command: str | None) -> bool:
-    return (
-        db.execute(
-            """INSERT INTO bot_updates(bot_id, update_id, command) VALUES (?, ?, ?)
+def _record(db: sqlite3.Connection, bot_id: int, update_id: int, command: str | None) -> int | None:
+    saved = db.execute(
+        """INSERT INTO bot_updates(bot_id, update_id, command) VALUES (?, ?, ?)
            ON CONFLICT(bot_id, update_id) DO NOTHING""",
-            (bot_id, update_id, command),
-        ).rowcount
-        == 1
+        (bot_id, update_id, command),
     )
+    return saved.lastrowid if saved.rowcount else None
 
 
 def process_update(
@@ -108,4 +115,30 @@ def process_review(
     with transaction(db):
         if not _record(db, bot_id, update_id, "review"):
             return None
-        return review(Outbox(db, owner), request, "/review")
+        text = review(Outbox(db, owner), request, "/review")
+        return f"{text}\n\n{REVIEW_HINT}" if request.action in ("list", "help") else text
+
+
+def process_request(
+    db: sqlite3.Connection, bot_id: int, update_id: int, owner: int, request: Request
+) -> Answer | None:
+    with transaction(db):
+        command = "example" if request.action == "example" else "review"
+        if not _record(db, bot_id, update_id, command):
+            return None
+        return Feedback(db, owner).request(request)
+
+
+def process_choice(
+    db: sqlite3.Connection,
+    bot_id: int,
+    update_id: int,
+    owner: int,
+    message_id: int,
+    choice: Choice | None,
+) -> Answer | None:
+    with transaction(db):
+        recorded = _record(db, bot_id, update_id, "feedback")
+        if not recorded:
+            return None
+        return Feedback(db, owner).choose(bot_id, message_id, recorded, choice)

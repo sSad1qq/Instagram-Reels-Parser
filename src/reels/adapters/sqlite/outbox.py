@@ -7,6 +7,7 @@ from time import time_ns
 
 from reels.adapters.instagram.fields import reel_code, reel_url
 from reels.adapters.sqlite.database import transaction
+from reels.adapters.sqlite.feedback import Feedback
 from reels.adapters.sqlite.storage import load_sample
 from reels.application.outbox import (
     PAGE_SIZE,
@@ -160,6 +161,8 @@ class Outbox:
             )
             if updated.rowcount != 1:
                 raise ValueError("В журнале отсутствует активная попытка")
+            if outcome == "sent":
+                Feedback(self.db, self.recipient).add(delivery.reel_code, "delivery")
             return self.get(delivery.id)
 
     def recover(self) -> int:
@@ -193,7 +196,7 @@ class Outbox:
         """Старый ключ не может разрешить ещё один повтор или изменить другую попытку."""
         with transaction(self.db):
             row = self.db.execute(
-                """SELECT d.id, d.state FROM deliveries d JOIN delivery_attempts a
+                """SELECT d.id, d.state, d.reel_code FROM deliveries d JOIN delivery_attempts a
                      ON a.delivery_id = d.id AND a.number = d.attempts
                    WHERE d.recipient_id = ? AND a.review_key = ? AND a.decision IS NULL
                      AND d.state IN ('unknown', 'failed')""",
@@ -208,6 +211,8 @@ class Outbox:
                 (decision, now, key),
             )
             confirmed = decision == "sent"
+            if confirmed:
+                Feedback(self.db, self.recipient).add(row["reel_code"], "delivery")
             self.db.execute(
                 """UPDATE deliveries SET state = ?, available_at_ms = ?, confirmed_by_owner = ?
                    WHERE id = ?""",
