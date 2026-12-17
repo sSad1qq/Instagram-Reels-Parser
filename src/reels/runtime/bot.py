@@ -1,0 +1,211 @@
+"""Настройка и отдельный процесс управления. Браузер и обработчики здесь не нужны."""
+
+import json
+import os
+import secrets
+import sqlite3
+import stat
+import sys
+import warnings
+from dataclasses import asdict, dataclass, field
+from getpass import GetPassWarning, getpass
+from pathlib import Path
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from time import monotonic, sleep
+
+from reels.adapters.sqlite.control import local_command, next_offset, process_update
+from reels.adapters.sqlite.database import open_database
+from reels.adapters.telegram.api import Telegram, TelegramError, TemporaryError, Update
+from reels.application.control import Command, reply
+from reels.runtime.locks import collector_active, process_lock
+from reels.runtime.paths import data_root, trial_directory
+
+
+@dataclass(frozen=True)
+class Settings:
+    token: str = field(repr=False)
+    owner: int
+    trial: str | None
+
+    def save(self, path: Path) -> None:
+        with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
+            temp = Path(out.name)
+            try:
+                json.dump(asdict(self), out)
+                out.flush()
+                os.fsync(out.fileno())
+                temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
+
+    @classmethod
+    def load(cls, path: Path) -> "Settings":
+        if not path.exists():
+            raise ValueError("Сначала выполните reels bot setup")
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
+            raise ValueError("Нужен личный файл telegram.json с правами 600")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if (
+                isinstance(data, dict)
+                and isinstance(data.get("token"), str)
+                and type(data.get("owner")) is int
+                and data["owner"] > 0
+                and "trial" in data
+                and (data["trial"] is None or isinstance(data["trial"], str))
+            ):
+                return cls(data["token"], data["owner"], data["trial"])
+        except (ValueError, RecursionError):
+            pass
+        raise ValueError("Повреждены настройки Telegram. Повторите reels bot setup")
+
+
+def _pair(db: sqlite3.Connection, api: Telegram, bot_id: int, username: str) -> int:
+    key = secrets.token_urlsafe(18)
+    print(
+        f"Откройте эту ссылку в своём Telegram и нажмите «Запустить» в личном чате.\n"
+        f"https://t.me/{username}?start={key}\n"
+        f"Ссылка действует 5 минут. Никому её не пересылайте.\n"
+        f"Если ссылка не открылась, отправьте @{username} сообщение /start {key}",
+        flush=True,
+    )
+    deadline = monotonic() + 300
+    while monotonic() < deadline:
+        for event in api.updates(next_offset(db, bot_id), timeout=10):
+            if monotonic() >= deadline:
+                break
+            if event.sender and event.text == f"/start {key}":
+                process_update(db, bot_id, event.number, "pair")
+                return event.sender
+            # До привязки команды не исполняются, даже если их отправил будущий владелец.
+            process_update(db, bot_id, event.number, None)
+    raise ValueError("Срок привязки истёк. Повторите reels bot setup")
+
+
+def _setup(root: Path, trial: str | None) -> None:
+    data = trial_directory(root, trial)
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise ValueError("Для скрытого ввода откройте Терминал на компьютере")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", GetPassWarning)
+        try:
+            token = getpass("Токен отдельного бота из BotFather (ввод скрыт) — ").strip()
+        except (GetPassWarning, EOFError):
+            raise ValueError("Не удалось прочитать токен со скрытым вводом") from None
+    api = Telegram(token)
+    bot_id, username = api.identity()
+    with open_database(data / "reels.sqlite3") as db:
+        owner = _pair(db, api, bot_id, username)
+    Settings(token, owner, trial).save(root / "telegram.json")
+    print("Личный чат привязан. Запуск — reels bot run", flush=True)
+
+
+def _send(api: Telegram, owner: int, text: str) -> None:
+    try:
+        api.send(owner, text)
+    except TemporaryError as exc:
+        # 429 явно отклоняет запрос. При тайм-ауте доставка неизвестна.
+        if not exc.retry_after:
+            raise
+        sleep(exc.retry_after)
+        api.send(owner, text)
+
+
+def poll(
+    db: sqlite3.Connection,
+    api: Telegram,
+    settings: Settings,
+    bot_id: int,
+    username: str,
+    data: Path,
+) -> None:
+    offset = next_offset(db, bot_id)
+    for event in api.updates(offset):
+        if event.number < offset:
+            continue
+        command = event.command(settings.owner, username)
+        status = process_update(db, bot_id, event.number, command)
+        if command is None or status is None:
+            continue
+        text = reply(command, status, active=collector_active(data), trial=settings.trial)
+        # Состояние уже сохранено. При потере подтверждения не шлём второй ответ.
+        try:
+            _send(api, settings.owner, text)
+        except TelegramError as exc:
+            print("Ответ бота не подтверждён. Запросите /status.", file=sys.stderr, flush=True)
+            if isinstance(exc, TemporaryError) and exc.retry_after:
+                sleep(exc.retry_after)
+        else:
+            print(f"Telegram подтвердил ответ на /{command}.", flush=True)
+
+
+def _run(root: Path) -> None:
+    settings = Settings.load(root / "telegram.json")
+    data = trial_directory(root, settings.trial, create=False)
+    if not (data / "reels.sqlite3").is_file():
+        raise ValueError("База привязанного чата не найдена. Проверьте каталог данных")
+    api = Telegram(settings.token)
+    with open_database(data / "reels.sqlite3") as db:
+        mode = f"тест {settings.trial}" if settings.trial else "рабочая база"
+        identity = None
+        delay = 1
+        while True:
+            try:
+                if identity is None:
+                    identity = api.identity()
+                    print(f"Бот запущен ({mode}). Для остановки нажмите Ctrl+C.", flush=True)
+                poll(db, api, settings, *identity, data)
+                delay = 1
+            except TemporaryError as exc:
+                wait = max(delay, exc.retry_after)
+                print(f"Нет связи с Telegram. Повтор через {wait} с.", file=sys.stderr, flush=True)
+                sleep(wait)
+                delay = min(delay * 2, 60)
+
+
+def _demo() -> None:
+    with TemporaryDirectory() as work:
+        path = Path(work) / "demo.sqlite3"
+        with open_database(path) as db:
+            events = (
+                Update(1, 7, "/pause"),
+                Update(2, 8, "/resume"),
+                Update(3, 7, "/resume"),
+                Update(1, 7, "/pause"),
+            )
+            for event in events:
+                command = event.command(7, "demo_bot")
+                result = process_update(db, 10, event.number, command)
+                if result and command:
+                    print(reply(command, result, active=False, trial="demo"))
+        with open_database(path) as db:
+            print(reply("status", local_command(db, "status"), active=False, trial="demo"))
+
+
+def bot(action: str, trial: str | None) -> None:
+    if action == "demo":
+        _demo()
+        return
+    root = data_root()
+    if action in ("setup", "run"):
+        with process_lock(root / "bot.lock", ValueError("Бот уже запущен")):
+            if action == "setup":
+                _setup(root, trial)
+            else:
+                _run(root)
+        return
+    command: Command
+    if action == "pause":
+        command = "pause"
+    elif action == "resume":
+        command = "resume"
+    else:
+        command = "status"
+    data = trial_directory(root, trial, create=False)
+    if not (data / "reels.sqlite3").is_file():
+        raise ValueError("Для управления нужна существующая база")
+    with open_database(data / "reels.sqlite3") as db:
+        print(
+            reply(command, local_command(db, command), active=collector_active(data), trial=trial)
+        )

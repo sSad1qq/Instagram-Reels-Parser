@@ -21,7 +21,7 @@ class DatabaseTests(unittest.TestCase):
         self.path.touch()
         for _ in range(2):
             with open_database(self.path) as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
                 self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
                 self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
                 with self.assertRaises(sqlite3.IntegrityError):
@@ -53,7 +53,7 @@ class DatabaseTests(unittest.TestCase):
 
         for _ in range(2):
             with open_database(self.path) as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
                 self.assertEqual(load_sample(db, feed.session_id, 1), sample)
                 self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], 0)
                 self.assertEqual(db.execute("SELECT count(*) FROM job_pauses").fetchone()[0], 0)

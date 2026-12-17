@@ -15,10 +15,11 @@ from reels.adapters.artifacts import (
     recover_files,
     verify_file,
 )
+from reels.adapters.sqlite.control import collection_enabled
 from reels.adapters.sqlite.database import transaction
 from reels.adapters.sqlite.jobs import JobQueue
 from reels.adapters.sqlite.storage import save_sample
-from reels.application.collector import Artifact, Capture, CollectionPaused, Limits
+from reels.application.collector import Artifact, Capture, CollectionPaused, Limits, ManualPause
 from reels.application.jobs import JobSpec
 from reels.application.probe import FRAME_COUNT
 from reels.application.storage import SaveResult
@@ -59,6 +60,8 @@ class CollectorStore:
             raise CollectionPaused(
                 f"Источник на паузе — {reason} Проверьте вход и укажите --resume"
             )
+        if not collection_enabled(self.db):
+            raise ManualPause("Ручная пауза. Ожидаю /resume")
         self._check_queue()
         if self.used >= self.limits.media_bytes:
             raise CollectionPaused("Достигнут лимит файлов")

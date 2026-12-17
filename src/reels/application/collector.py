@@ -14,6 +14,10 @@ class CollectionPaused(Exception):
     """Нельзя начинать следующий захват."""
 
 
+class ManualPause(CollectionPaused):
+    """Партию можно продолжить после команды владельца."""
+
+
 @dataclass(frozen=True)
 class MediaFile:
     # Номер 0 зарезервирован для видео, кадры нумеруются с единицы.
