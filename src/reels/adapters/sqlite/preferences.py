@@ -1,0 +1,300 @@
+"""Версии примеров и отбор по уже подготовленным материалам одного получателя."""
+
+import json
+import math
+import sqlite3
+from dataclasses import dataclass, replace
+from hashlib import sha256
+
+from reels.adapters.sqlite.database import transaction
+from reels.adapters.sqlite.feedback import Feedback
+from reels.adapters.sqlite.jobs import JobQueue
+from reels.adapters.sqlite.media import request_speech
+from reels.application.media import (
+    CAPTION_VECTOR_SIZE,
+    FEATURE_VERSION,
+    FRAME_VECTOR_SIZE,
+    unpack_vector,
+)
+from reels.application.probe import FRAME_COUNT
+from reels.domain.preferences import (
+    REVIEW_LIMIT,
+    RULE_VERSION,
+    Decision,
+    Example,
+    Signature,
+    Vector,
+    evaluate,
+    exploration_index,
+)
+
+# Подготовка завершена именно для исходного показа этого кода. Признаки примеров
+# остаются пригодными после очистки. У нового кандидата нужны и сами файлы.
+_PREPARED = """
+    FROM captures c JOIN shows s ON s.id = c.show_id AND s.reel_code = c.reel_code
+    JOIN jobs j ON j.id = c.job_id AND j.reel_code = c.reel_code AND j.stage = 'media'
+        AND j.state = 'done' AND j.result_id = c.id
+    JOIN media_features f ON f.capture_id = c.id AND f.version = ?
+"""
+
+_UNSEEN = """
+    NOT EXISTS (SELECT 1 FROM feedback_items i
+                WHERE i.recipient_id = ? AND i.reel_code = c.reel_code)
+    AND NOT EXISTS (SELECT 1 FROM deliveries d
+                    WHERE d.recipient_id = ? AND d.reel_code = c.reel_code)
+"""
+
+
+def _vector(blob: bytes, size: int) -> Vector:
+    if not isinstance(blob, bytes) or len(blob) != size * 4:
+        raise ValueError("Неверный размер вектора")
+    values = unpack_vector(blob)
+    if not math.isclose(math.sumprod(values, values), 1.0, abs_tol=1e-5):
+        raise ValueError("Нужен нормированный вектор")
+    return values
+
+
+def _signature(db: sqlite3.Connection, row: sqlite3.Row) -> Signature | None:
+    frames = db.execute(
+        """SELECT vector FROM prepared_frames
+           WHERE capture_id = ? ORDER BY time_ms, number""",
+        (row["id"],),
+    ).fetchall()
+    if len(frames) != FRAME_COUNT:
+        return None
+    caption = row["caption_vector"]
+    try:
+        return Signature(
+            tuple(_vector(frame[0], FRAME_VECTOR_SIZE) for frame in frames),
+            _vector(caption, CAPTION_VECTOR_SIZE) if caption is not None else None,
+        )
+    except ValueError:
+        # Повреждение признаков не является отрицательной оценкой.
+        return None
+
+
+@dataclass(frozen=True)
+class Profile:
+    examples: list[Example]
+    sources: list[tuple[str, int, str | None]]
+    unavailable: int
+    fingerprint: str
+    version: int | None
+
+    @property
+    def positives(self) -> int:
+        return sum(example.positive for example in self.examples)
+
+
+def _profile(db: sqlite3.Connection, owner: int) -> Profile:
+    rows = db.execute(
+        """SELECT c.id, f.caption_vector, a.event_id, a.content_signal, a.note"""
+        + _PREPARED
+        + """JOIN current_feedback a ON a.reel_code = c.reel_code
+           WHERE a.recipient_id = ? AND a.has_capture = 1 AND a.content_signal IS NOT NULL
+           ORDER BY c.show_id""",
+        (FEATURE_VERSION, owner),
+    ).fetchall()
+    examples = []
+    sources = []
+    for row in rows:
+        signature = _signature(db, row)
+        if signature is not None:
+            examples.append(Example(row["id"], row["content_signal"] == 1, signature))
+            sources.append((row["id"], row["event_id"], row["note"]))
+    total = db.execute(
+        """SELECT count(*) FROM current_feedback
+           WHERE recipient_id = ? AND content_signal IS NOT NULL""",
+        (owner,),
+    ).fetchone()[0]
+    encoded = json.dumps([RULE_VERSION, FEATURE_VERSION, sources], separators=(",", ":"))
+    fingerprint = sha256(encoded.encode()).hexdigest()
+    latest = db.execute(
+        """SELECT id, fingerprint FROM preference_versions
+           WHERE recipient_id = ? ORDER BY id DESC LIMIT 1""",
+        (owner,),
+    ).fetchone()
+    version = latest["id"] if latest and latest["fingerprint"] == fingerprint else None
+    return Profile(examples, sources, total - len(examples), fingerprint, version)
+
+
+def _save_version(db: sqlite3.Connection, owner: int, profile: Profile) -> int:
+    if profile.version is not None:
+        return profile.version
+    version = db.execute(
+        """INSERT INTO preference_versions(recipient_id, rules, features, fingerprint)
+           VALUES (?, ?, ?, ?)""",
+        (owner, RULE_VERSION, FEATURE_VERSION, profile.fingerprint),
+    ).lastrowid
+    assert version
+    db.executemany(
+        "INSERT INTO preference_examples(version_id, capture_id, event_id, note) VALUES (?,?,?,?)",
+        ((version, *source) for source in profile.sources),
+    )
+    return version
+
+
+def _waiting(db: sqlite3.Connection, owner: int) -> int:
+    return int(
+        db.execute(
+            """SELECT count(*) FROM current_feedback
+               WHERE recipient_id = ? AND origin = 'review' AND rating IS NULL""",
+            (owner,),
+        ).fetchone()[0]
+    )
+
+
+def _candidates(
+    db: sqlite3.Connection, owner: int, version: int | None, limit: int
+) -> tuple[list[tuple[str, int, Signature]], int]:
+    candidates: list[tuple[str, int, Signature]] = []
+    invalid = 0
+    if limit <= 0:
+        return candidates, invalid
+    rows = db.execute(
+        "SELECT c.id, c.show_id, f.caption_vector "
+        + _PREPARED
+        + """WHERE f.files_state = 'ready'
+           AND NOT EXISTS (SELECT 1 FROM preference_decisions p
+                           WHERE p.version_id = ? AND p.capture_id = c.id)
+           AND """
+        + _UNSEEN
+        + " ORDER BY c.show_id",
+        (FEATURE_VERSION, version, owner, owner),
+    )
+    for row in rows:
+        signature = _signature(db, row)
+        if signature is None:
+            invalid += 1
+            continue
+        candidates.append((row["id"], row["show_id"], signature))
+        if len(candidates) == limit:
+            break
+    return candidates, invalid
+
+
+def _record(
+    queue: JobQueue, owner: int, version: int, key: str, show: int, decision: Decision
+) -> None:
+    speech_id = None
+    if decision.action == "select":
+        speech_id = request_speech(queue, show).id
+    elif decision.action == "review":
+        Feedback(queue.db, owner).request_review(show)
+    pos, neg = decision.positive, decision.negative
+    queue.db.execute(
+        """INSERT INTO preference_decisions
+           (version_id, capture_id, action, reason, positive_id, positive_score,
+            negative_id, negative_score, speech_job_id) VALUES (?,?,?,?,?,?,?,?,?)""",
+        (
+            version,
+            key,
+            decision.action,
+            decision.reason,
+            pos.capture_id if pos else None,
+            pos.score if pos else None,
+            neg.capture_id if neg else None,
+            neg.score if neg else None,
+            speech_id,
+        ),
+    )
+
+
+def _summary(profile: Profile) -> dict[str, int]:
+    return {
+        "positive": profile.positives,
+        "negative": len(profile.examples) - profile.positives,
+        "unavailable": profile.unavailable,
+    }
+
+
+def select_batch(
+    queue: JobQueue, owner: int, limit: int, *, explore: bool = False
+) -> dict[str, int]:
+    """Сравнение без блокировки записи. Оценки могли измениться, пока шёл расчёт."""
+    db = queue.db
+    if db.in_transaction:
+        raise RuntimeError("Отбор требует отдельной транзакции")
+    revision = db.execute("PRAGMA data_version").fetchone()[0]
+    profile = _profile(db, owner)
+    if not profile.positives:
+        limit = min(limit, REVIEW_LIMIT - _waiting(db, owner))
+    candidates, invalid = _candidates(db, owner, profile.version, limit)
+    decisions = [
+        (key, show, evaluate(signature, profile.examples)) for key, show, signature in candidates
+    ]
+    if (
+        explore
+        and not db.execute(
+            "SELECT 1 FROM preference_decisions WHERE version_id = ? AND reason = 'explore'",
+            (profile.version,),
+        ).fetchone()
+    ):
+        index = exploration_index([d for _, _, d in decisions])
+        if index is not None:
+            key, show, decision = decisions[index]
+            decisions[index] = (key, show, replace(decision, action="review", reason="explore"))
+
+    counts = {"select": 0, "skip": 0, "review": 0}
+    with transaction(db):
+        if db.execute("PRAGMA data_version").fetchone()[0] != revision:
+            raise ValueError("Во время отбора база изменилась. Повторите команду")
+        version = _save_version(db, owner, profile)
+        for key, show, decision in decisions:
+            _record(queue, owner, version, key, show, decision)
+            counts[decision.action] += 1
+    return {"version": version, **_summary(profile), **counts, "invalid": invalid}
+
+
+def preferences_status(db: sqlite3.Connection, owner: int, limit: int) -> dict[str, object]:
+    """Диагностика только действующей версии, без ссылок, заметок и текста подписей."""
+    profile = _profile(db, owner)
+    rows = db.execute(
+        """SELECT c.show_id AS show, p.action, p.reason, f.files_state AS files,
+                  a.show_id AS positive_show, p.positive_score,
+                  b.show_id AS negative_show, p.negative_score, j.state AS speech
+           FROM preference_decisions p JOIN captures c ON c.id = p.capture_id
+           JOIN media_features f ON f.capture_id = c.id
+           LEFT JOIN captures a ON a.id = p.positive_id
+           LEFT JOIN captures b ON b.id = p.negative_id
+           LEFT JOIN jobs j ON j.id = p.speech_job_id
+           WHERE p.version_id = ? ORDER BY c.show_id DESC LIMIT ?""",
+        (profile.version, limit),
+    )
+    return {
+        "version": profile.version,
+        **_summary(profile),
+        "waiting_review": _waiting(db, owner),
+        "items": [dict(row) for row in rows],
+    }
+
+
+def candidate_examples(
+    db: sqlite3.Connection, owner: int, version: int, show: int
+) -> list[dict[str, object]]:
+    """Контекст для будущей оценки. Не выводить личные тексты в статус и журнал."""
+    revision = db.execute("PRAGMA data_version").fetchone()[0]
+    if _profile(db, owner).version != version:
+        raise ValueError("Предпочтения изменились. Повторите отбор")
+    rows = db.execute(
+        """SELECT e.rating, e.reason, x.note, substr(s.caption, 1, 200) AS caption,
+                  CASE WHEN x.capture_id = p.positive_id THEN p.positive_score
+                       ELSE p.negative_score END AS score
+           FROM preference_decisions p JOIN captures c ON c.id = p.capture_id
+           JOIN media_features f ON f.capture_id = c.id
+           JOIN preference_examples x ON x.version_id = p.version_id
+               AND x.capture_id IN (p.positive_id, p.negative_id)
+           JOIN feedback_events e ON e.id = x.event_id
+           JOIN captures source ON source.id = x.capture_id
+           JOIN shows s ON s.id = source.show_id
+           WHERE p.version_id = ? AND c.show_id = ? AND p.action = 'select'
+             AND f.files_state = 'ready' AND """
+        + _UNSEEN
+        + " ORDER BY e.rating = 'yes' DESC",
+        (version, show, owner, owner),
+    ).fetchall()
+    if db.execute("PRAGMA data_version").fetchone()[0] != revision:
+        raise ValueError("База изменилась во время чтения примеров. Повторите запрос")
+    if not rows:
+        raise ValueError("Нет действующего отбора с доступными кадрами для этого показа")
+    return [dict(row) for row in rows]

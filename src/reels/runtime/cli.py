@@ -38,6 +38,19 @@ def _media_commands(parser: argparse.ArgumentParser) -> None:
         action.add_argument("--limit", type=_number, default=50, help="размер партии, обычно 50")
 
 
+def _preference_commands(parser: argparse.ArgumentParser) -> None:
+    actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("demo", help="показать три решения на вымышленных признаках без сети")
+    select = actions.add_parser("select", help="отобрать ролики для разметки или распознавания")
+    select.add_argument(
+        "--explore", action="store_true", help="дать оценить один непривычный ролик на версию"
+    )
+    status = actions.add_parser("status", help="показать примеры и решения без личного текста")
+    for action in (select, status):
+        action.add_argument("--trial", help="имя теста, обязательное при тестовой привязке")
+        action.add_argument("--limit", type=_number, default=50, help="размер партии, обычно 50")
+
+
 def _sender_commands(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("demo", help="воспроизвести потерю ответа без сети и настроек")
@@ -77,6 +90,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("demo", help="обработать один вымышленный показ без сети")
     _media_commands(commands.add_parser("media", help="локальная обработка кадров и речи"))
+    _preference_commands(commands.add_parser("preferences", help="отбор по оценкам владельца"))
     _sender_commands(commands.add_parser("sender", help="карточки Reels и журнал отправок"))
     feedback = commands.add_parser("feedback", help="оценки владельца и ручная проверка")
     forms = feedback.add_subparsers(dest="action", required=True)
@@ -172,6 +186,22 @@ def main() -> None:
             parser.exit(
                 130, "Обработка остановлена. После истечения срока выдачи повторите запуск.\n"
             )
+        return
+    if args.command == "preferences":
+        from reels.runtime.preferences import preferences
+
+        try:
+            preference_report = preferences(
+                args.action,
+                trial=getattr(args, "trial", None),
+                limit=getattr(args, "limit", 50),
+                explore=getattr(args, "explore", False),
+            )
+            print(json.dumps(preference_report, ensure_ascii=False))
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            parser.exit(1, f"Ошибка отбора — {exc}\n")
+        except KeyboardInterrupt:
+            parser.exit(130, "Отбор остановлен. Команду можно запустить повторно.\n")
         return
     if args.command == "feedback":
         from reels.runtime.feedback import feedback_demo, request_review

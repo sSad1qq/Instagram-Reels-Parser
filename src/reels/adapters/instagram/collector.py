@@ -2,49 +2,77 @@
 
 from base64 import b64decode
 from collections.abc import Callable, Generator, Iterator
+from contextlib import ExitStack
 from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
 
-from playwright.sync_api import BrowserContext, Page
+from playwright.sync_api import BrowserContext, JSHandle, Page
 
 from reels.adapters.instagram.browser import FEED, chromium, open_page
 from reels.adapters.instagram.details import collect_details
-from reels.adapters.instagram.feed import Snapshot, capture_frames, next_card, wait_card
+from reels.adapters.instagram.feed import Snapshot, capture_frames, next_card, read, wait_card
 from reels.adapters.instagram.fields import reel_code
 from reels.application.collector import MAX_CLIP_BYTES, Capture, MediaFile
 from reels.application.probe import Sample, rejection
 
 _RECORD = files(__package__).joinpath("record.js").read_text(encoding="utf-8")
 
+_RETRYABLE = {"empty", "timeout", "encoder", "setup", "draw", "read", "no_video", "not_ready"}
+_TERMINAL = {"unsupported", "short", "denied", "too_large", "audio_unavailable"}
+
 
 def record(page: Page, session: str, position: int, snap: Snapshot, seconds: int) -> Capture:
-    handle = page.evaluate_handle(
-        _RECORD, {"element": snap.card.element, "seconds": seconds, "maxBytes": MAX_CLIP_BYTES}
-    )
-    try:
-        state = handle.evaluate("r => ({span: r.span, changed: r.changed})")
-        if state.get("changed"):
-            return Capture(Sample(position, None, "смена плеера перед записью"))
-        span = state.get("span", 0)
-        keep = False
-        try:
-            sample, frames = capture_frames(page, session, position, snap, span=span)
-            keep = bool(sample.observation)
-        finally:
-            result = handle.evaluate("(r, keep) => r.finish ? r.finish(keep) : {}", keep)
-        if not keep:
-            return Capture(sample)
-        if result.get("changed"):
-            return Capture(Sample(position, None, "смена плеера во время записи"))
-        if result.get("data"):
-            clip = MediaFile(
-                0, round(result["start"] * 1000), b64decode(result["data"], validate=True)
+    issues: list[str] = []
+    previous: JSHandle | None = None
+    with ExitStack() as stack:
+        while True:
+            handle = page.evaluate_handle(
+                _RECORD,
+                {
+                    "element": snap.card.element,
+                    "seconds": seconds,
+                    "maxBytes": MAX_CLIP_BYTES,
+                    "previous": previous,
+                },
             )
-            return Capture(sample, (clip, *frames), result["hasAudio"])
-        return Capture(sample, tuple(frames))
-    finally:
-        handle.dispose()
+            stack.callback(handle.dispose)
+            state = handle.evaluate("r => ({span: r.span, changed: r.changed})")
+            if state.get("changed"):
+                return Capture(Sample(position, None, "смена плеера перед записью"))
+            keep = False
+            try:
+                sample, frames = capture_frames(
+                    page, session, position, snap, span=state.get("span", 0)
+                )
+                keep = bool(sample.observation)
+            finally:
+                result = handle.evaluate(
+                    "(r, keep) => r.finish ? r.finish(keep) : {issue: r.issue}", keep
+                )
+            if not keep:
+                return Capture(sample)
+            if result.get("changed"):
+                return Capture(Sample(position, None, "смена плеера во время записи"))
+
+            issue = result.get("issue")
+            if issue:
+                issues.append(issue if issue in _RETRYABLE or issue in _TERMINAL else "unknown")
+            if result.get("data"):
+                clip = MediaFile(
+                    0, round(result["start"] * 1000), b64decode(result["data"], validate=True)
+                )
+                return Capture(sample, (clip, *frames), result["hasAudio"], tuple(issues))
+            if previous is not None or issue not in _RETRYABLE:
+                return Capture(sample, tuple(frames), recording_issues=tuple(issues))
+
+            # Повторяем весь захват один раз. Кадры и время первой попытки
+            # нельзя соединять со второй записью, даже если код не изменился.
+            current = read(page)
+            if isinstance(current, str) or current.card != snap.card:
+                return Capture(Sample(position, None, "смена карточки перед повтором записи"))
+            snap = current
+            previous = handle
 
 
 def from_browser(

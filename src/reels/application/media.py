@@ -13,6 +13,8 @@ from typing import Literal
 from reels.application.jobs import JobSpec
 
 FEATURE_VERSION = "rgb-edges8-ngrams-v1"
+FRAME_VECTOR_SIZE = 8 * 8 * 3 + 2 * 8 * 7
+CAPTION_VECTOR_SIZE = 1024
 SPEECH_VERSION = "whisper-small-int8-vad-v1"
 
 
@@ -87,7 +89,7 @@ def caption_vector(caption: str | None) -> bytes | None:
     words = re.findall(r"\w+", unicodedata.normalize("NFKC", caption or "").casefold())
     if not words:
         return None
-    bins = [0.0] * 1024
+    bins = [0.0] * CAPTION_VECTOR_SIZE
     for word in words:
         padded = f" {word} "
         for token in [word, *(padded[i : i + 3] for i in range(len(word)))]:

@@ -1,14 +1,42 @@
 /* Записываем только дорожки выбранного плеера. Нет доступа к микрофону или экрану. */
-async ({element, seconds, maxBytes}) => {
+async ({element, seconds, maxBytes, previous}) => {
     const keys = window[Symbol.for("reels.probe.players")]?.keys;
     const player = Array.from(document.querySelectorAll("video")).find(v => keys?.get(v) === element);
-    if (!player) return {changed: true};
+    if (!player || (previous && !previous.matches(player))) return {changed: true};
     const source = player.currentSrc;
     const sourceObject = player.srcObject;
-    const samePlayer = () => player.isConnected && player.currentSrc === source &&
+    let changed = false;
+    const samePlayer = () => !changed && player.isConnected && player.currentSrc === source &&
         player.srcObject === sourceObject;
+    const matches = next => next === player && samePlayer();
     const mimeType = "video/webm;codecs=vp8,opus";
-    if (!player.captureStream || !window.MediaRecorder?.isTypeSupported(mimeType)) return {};
+    if ((!player.captureStream && !(sourceObject instanceof MediaStream)) ||
+        !window.MediaRecorder?.isTypeSupported(mimeType)) {
+        return {issue: "unsupported"};
+    }
+    const failure = (error, fallback) => {
+        if (error?.name === "SecurityError" || error?.name === "NotAllowedError") return "denied";
+        if (error?.name === "NotSupportedError") return "unsupported";
+        return fallback;
+    };
+
+    // В состоянии live дорожка может ещё не давать отсчётов. Проверяем только
+    // при повторе. Без отсчётов Chromium иногда возвращает пустой WebM целиком.
+    const audioReady = async tracks => {
+        const probe = new MediaRecorder(new MediaStream(tracks));
+        let timer;
+        try {
+            return await new Promise((resolve, reject) => {
+                timer = setTimeout(() => resolve(false), 2000);
+                probe.ondataavailable = e => {if (e.data.size) resolve(true)};
+                probe.onerror = e => reject(e.error);
+                probe.start(50);
+            });
+        } finally {
+            clearTimeout(timer);
+            if (probe.state !== "inactive") probe.stop();
+        }
+    };
 
     // При доступной перемотке начинаем с начала, иначе запоминаем фактическое смещение.
     if (Number.isFinite(player.duration) && player.currentTime > 0.1 &&
@@ -22,13 +50,15 @@ async ({element, seconds, maxBytes}) => {
         } catch { /* Плеер может запрещать перемотку. */ }
     }
     if (!samePlayer()) return {changed:true};
-    const start = player.currentTime;
-    const remaining = player.duration - start;
-    const span = Number.isFinite(remaining) ? Math.min(seconds, Math.max(0, remaining - 0.2)) : 2;
-    if (span < 0.6 || player.paused) return {};
-    let input, stream, drawing;
+    let input, stream, drawing, timer, recorder;
+    const stop = () => {
+        if (recorder && recorder.state !== "inactive") recorder.stop();
+    };
+    const invalidate = () => {changed = true; stop()};
     const release = () => {
+        clearTimeout(timer);
         clearInterval(drawing);
+        player.removeEventListener("emptied", invalidate);
         stream?.getTracks().forEach(t => t.stop());
         input?.getTracks().forEach(t => t.stop());
     };
@@ -36,7 +66,21 @@ async ({element, seconds, maxBytes}) => {
         input = sourceObject instanceof MediaStream ? sourceObject.clone() : player.captureStream();
         if (!input.getVideoTracks().length) {
             release();
-            return {};
+            return {issue: "no_video", matches};
+        }
+        player.addEventListener("emptied", invalidate, {once:true});
+        const tracks = input.getAudioTracks();
+        const stalled = Boolean(previous) && tracks.length > 0 && !(await audioReady(tracks));
+        if (!samePlayer()) {
+            release();
+            return {changed:true};
+        }
+        const start = player.currentTime;
+        const remaining = player.duration - start;
+        const span = Number.isFinite(remaining) ? Math.min(seconds, Math.max(0, remaining - 0.2)) : 2;
+        if (span < 0.6 || player.paused || !player.videoWidth || !player.videoHeight) {
+            release();
+            return {issue: span < 0.6 ? "short" : "not_ready", matches};
         }
         // При прямой записи плеера Chrome иногда терял последние секунды видео.
         // Ограничиваем поток пикселей и ставим кадры на одну временную шкалу со звуком.
@@ -48,21 +92,27 @@ async ({element, seconds, maxBytes}) => {
         const draw = () => ctx.drawImage(player, 0, 0, canvas.width, canvas.height);
         draw();
         stream = canvas.captureStream();
-        for (const track of input.getAudioTracks()) stream.addTrack(track);
+        if (!stalled) {
+            for (const track of tracks) stream.addTrack(track);
+        }
         for (const track of input.getVideoTracks()) track.stop();
-        const recorder = new MediaRecorder(stream, {mimeType, videoBitsPerSecond: 1400000});
         const hasAudio = stream.getAudioTracks().length > 0;
+        recorder = new MediaRecorder(stream, {
+            mimeType: hasAudio ? mimeType : "video/webm;codecs=vp8",
+            videoBitsPerSecond: 1400000
+        });
         const chunks = [];
-        let size = 0, failed = false, changed = false, completed = false;
-        const stop = () => {if (recorder.state !== "inactive") recorder.stop()};
-        const invalidate = () => {changed = true; stop()};
+        let size = 0, issue, completed = false;
         const done = new Promise(resolve => {
             recorder.ondataavailable = e => {
                 size += e.data.size;
-                if (size > maxBytes) {failed = true; stop()}
+                if (size > maxBytes) {issue = "too_large"; stop()}
                 else if (e.data.size) chunks.push(e.data);
             };
-            recorder.onerror = () => {failed = true; stop()};
+            recorder.onerror = e => {
+                issue = failure(e.error, "encoder");
+                stop();
+            };
             recorder.onstop = () => {
                 completed = true;
                 release();
@@ -72,32 +122,40 @@ async ({element, seconds, maxBytes}) => {
         recorder.start(500);
         drawing = setInterval(() => {
             if (!samePlayer()) return invalidate();
-            try { draw() } catch { failed = true; stop() }
+            try { draw() } catch (e) { issue = failure(e, "draw"); stop() }
         }, 1000 / 15);
-        player.addEventListener("emptied", invalidate, {once:true});
-        const timer = setTimeout(stop, span * 1000);
+        timer = setTimeout(stop, span * 1000);
         return {
-            span,
+            span, matches,
             async finish(keep) {
-                clearTimeout(timer);
-                stop();
-                await Promise.race([done, new Promise(resolve => setTimeout(resolve, 3000))]);
-                player.removeEventListener("emptied", invalidate);
-                release();
-                if (changed || !samePlayer()) return {changed:true};
-                if (!keep || !completed || failed || !size) return {};
+                let timeout;
+                try {
+                    stop();
+                    await Promise.race([done, new Promise(resolve => {
+                        timeout = setTimeout(resolve, 3000);
+                    })]);
+                } finally {
+                    clearTimeout(timeout);
+                    release();
+                }
+                if (!keep || !samePlayer()) return {changed:true};
+                if (issue) return {issue};
+                if (!completed) return {issue:"timeout"};
+                if (size < 4) return {issue:"empty"};
                 const reader = new FileReader();
                 return new Promise(resolve => {
-                    reader.onerror = () => resolve({});
+                    reader.onerror = () => resolve({issue:"read"});
                     reader.onload = () => resolve({
-                        data: reader.result.split(",")[1], start, hasAudio
+                        data: reader.result.split(",")[1], start, hasAudio,
+                        issue: stalled ? "audio_unavailable" : undefined
                     });
                     reader.readAsDataURL(new Blob(chunks, {type:"video/webm"}));
                 });
             }
         };
-    } catch {
+    } catch (e) {
+        stop();
         release();
-        return {};
+        return {issue: failure(e, "setup"), matches};
     }
 }
