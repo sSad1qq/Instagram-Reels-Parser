@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from reels.adapters.sqlite.database import transaction
 from reels.adapters.sqlite.feedback import Feedback
+from reels.adapters.sqlite.jobs import JobQueue
 from reels.adapters.sqlite.outbox import Outbox
 from reels.application.control import Command, Status
 from reels.application.feedback import REVIEW_HINT, Answer, Choice, Request
@@ -32,6 +33,14 @@ def _status(db: sqlite3.Connection, owner: int | None) -> Status:
         last=datetime.fromisoformat(last).astimezone(UTC) if last else None,
         jobs=dict(db.execute("SELECT state, count(*) FROM jobs GROUP BY state")),
         paused_stages=db.execute("SELECT count(*) FROM job_pauses").fetchone()[0],
+        judge_pause=JobQueue(db).pause_reason("judge"),
+        judge_calls=db.execute(
+            """SELECT count(*) FROM judge_calls l JOIN jobs j ON j.id = l.job_id
+               JOIN preference_versions v ON v.id = CAST(json_extract(j.inputs,'$.preferences')
+                                                          AS INTEGER)
+               WHERE ? IS NULL OR v.recipient_id = ?""",
+            (owner, owner),
+        ).fetchone()[0],
         deliveries=dict(
             db.execute(
                 """SELECT state, count(*) FROM deliveries
@@ -47,6 +56,16 @@ def _status(db: sqlite3.Connection, owner: int | None) -> Status:
             )
         ),
     )
+
+
+def take_judge_notice(db: sqlite3.Connection) -> str | None:
+    """Резервируем одно уведомление. При потере подтверждения остаётся /status."""
+    with transaction(db):
+        row = db.execute(
+            """UPDATE job_pauses SET notified=1 WHERE stage='judge' AND notified=0
+               RETURNING reason"""
+        ).fetchone()
+        return row[0] if row else None
 
 
 def _apply(db: sqlite3.Connection, command: Command, owner: int | None = None) -> Status:

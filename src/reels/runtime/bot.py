@@ -20,12 +20,13 @@ from reels.adapters.sqlite.control import (
     process_request,
     process_review,
     process_update,
+    take_judge_notice,
 )
 from reels.adapters.sqlite.database import open_database
 from reels.adapters.sqlite.feedback import Feedback
 from reels.adapters.telegram.api import Callback, Telegram, TelegramError, TemporaryError, Update
 from reels.adapters.telegram.feedback import keyboard, parse_choice
-from reels.application.control import Command, reply
+from reels.application.control import Command, judge_notice, reply
 from reels.application.feedback import Answer, Card, Request
 from reels.application.outbox import Review
 from reels.runtime.locks import collector_active, process_lock
@@ -151,6 +152,12 @@ def poll(
     username: str,
     data: Path,
 ) -> None:
+    if reason := take_judge_notice(db):
+        prefix = f"Тест · {settings.trial}\n" if settings.trial else ""
+        try:
+            _send(api, settings.owner, prefix + judge_notice(reason), None)
+        except TelegramError:
+            print("Уведомление о паузе не подтверждено. Запросите /status.", file=sys.stderr)
     offset = next_offset(db, bot_id)
     for event in api.updates(offset):
         if event.number < offset:

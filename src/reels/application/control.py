@@ -19,6 +19,14 @@ class Status:
     paused_stages: int
     deliveries: dict[str, int]
     ratings: dict[str, int]
+    judge_pause: str | None
+    judge_calls: int
+
+
+def judge_notice(reason: str) -> str:
+    if reason == "quota_exhausted":
+        return "Лимит Codex исчерпан. Очередь сохранена. После сброса проверь один ролик на Mac."
+    return "Для оценки нужен вход в Codex через ChatGPT на Mac. Очередь сохранена."
 
 
 def _source_message(reason: str) -> str:
@@ -84,6 +92,10 @@ def reply(command: Command, status: Status, *, active: bool, trial: str | None) 
         )
         if status.paused_stages:
             lines.append(f"Этапов обработки на паузе — {status.paused_stages}")
+        if status.judge_calls or status.judge_pause:
+            lines.append(f"Вызовов Codex — {status.judge_calls}")
+        if status.judge_pause:
+            lines.append(judge_notice(status.judge_pause))
         cards = status.deliveries
         lines.extend(
             (

@@ -37,7 +37,7 @@ def frame(axis: int) -> bytes:
     return pack_vector(float(i == axis) for i in range(304))
 
 
-class PreferencesTests(unittest.TestCase):
+class PreferenceFixture(unittest.TestCase):
     def setUp(self) -> None:
         self.home = Path(self.enterContext(TemporaryDirectory()))
         self.data = self.home / "trials" / "test"
@@ -83,6 +83,8 @@ class PreferencesTests(unittest.TestCase):
     def speech_count(self) -> int:
         return int(self.db.execute("SELECT count(*) FROM jobs WHERE stage='speech'").fetchone()[0])
 
+
+class PreferencesTests(PreferenceFixture):
     def test_cold_start_uses_existing_review_and_does_not_send_or_repeat(self) -> None:
         for i in range(REVIEW_LIMIT + 2):
             self.add(f"Reel{i}")
@@ -424,7 +426,7 @@ class PreferencesTests(unittest.TestCase):
                 t: old.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in tables
             }
         with open_database(path) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 8)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
             for table, rows in previous.items():
                 self.assertEqual(
                     db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall(), rows

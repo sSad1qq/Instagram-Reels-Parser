@@ -103,12 +103,15 @@ class JobQueue:
             (MAX_ATTEMPTS, MAX_ATTEMPTS, now, now),
         ).rowcount
 
-    def claim(self, stage: str, *, lease_seconds: int, job_id: int | None = None) -> Lease | None:
+    def claim(
+        self, stage: str, *, lease_seconds: int, job_id: int | None = None, probe: bool = False
+    ) -> Lease | None:
         """Выдача должна завершиться до начала обработки и любых внешних вызовов."""
         if self.db.in_transaction:
             raise RuntimeError("Выдача задания требует отдельной транзакции")
         with transaction(self.db):
-            if self.pause_reason(stage):
+            # Проверка после паузы не открывает выдачу остальным исполнителям.
+            if self.pause_reason(stage) and not probe:
                 return None
             now = self.clock_ms()
             until = _deadline(now, lease_seconds)
@@ -221,7 +224,8 @@ class JobQueue:
             row = self._active(lease, now)
             self.db.execute(
                 """INSERT INTO job_pauses (stage, reason) VALUES (?, ?)
-                   ON CONFLICT (stage) DO UPDATE SET reason = excluded.reason""",
+                   ON CONFLICT (stage) DO UPDATE SET reason = excluded.reason,
+                       notified = CASE WHEN reason = excluded.reason THEN notified ELSE 0 END""",
                 (row["stage"], reason),
             )
             self.db.execute(

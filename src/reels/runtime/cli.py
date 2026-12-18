@@ -9,6 +9,7 @@ from dataclasses import asdict
 from reels.adapters.synthetic import synthetic_observation
 from reels.application.collector import CLIP_SECONDS, QUEUE_LIMIT, CollectionPaused, Limits
 from reels.application.demo import Settings, run_demo
+from reels.application.judge import MODEL
 from reels.application.probe import TARGET
 
 
@@ -51,6 +52,32 @@ def _preference_commands(parser: argparse.ArgumentParser) -> None:
         action.add_argument("--limit", type=_number, default=50, help="размер партии, обычно 50")
 
 
+def _judge_commands(parser: argparse.ArgumentParser) -> None:
+    actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("demo", help="проверить три вымышленных ответа без сети")
+    status = actions.add_parser("status", help="результаты и пауза без личных текстов")
+    status.add_argument("--limit", type=_number, default=50, help="сколько показов вывести")
+    inspect = actions.add_parser("inspect", help="показать причину, кадры и цитаты одного решения")
+    inspect.add_argument("--show", type=_number, required=True, help="номер исходного показа")
+    run = actions.add_parser("run", help="оценить отобранные ролики", allow_abbrev=False)
+    run.add_argument(
+        "--use-codex",
+        action="store_true",
+        required=True,
+        help="передать кадры и текст в OpenAI через Codex CLI",
+    )
+    run.add_argument("--resume", action="store_true", help="проверить один ролик после паузы")
+    run.add_argument(
+        "--retry", action="store_true", help="повтор после исправления ошибки с --show"
+    )
+    run.add_argument("--model", default=MODEL, help=f"модель Codex, по умолчанию {MODEL}")
+    target = run.add_mutually_exclusive_group()
+    target.add_argument("--limit", type=_number, default=1, help="размер партии, по умолчанию 1")
+    target.add_argument("--show", type=_number, help="только один исходный показ")
+    for action in (run, status, inspect):
+        action.add_argument("--trial", help="имя теста, обязательное при тестовой привязке")
+
+
 def _sender_commands(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("demo", help="воспроизвести потерю ответа без сети и настроек")
@@ -91,6 +118,7 @@ def main() -> None:
     commands.add_parser("demo", help="обработать один вымышленный показ без сети")
     _media_commands(commands.add_parser("media", help="локальная обработка кадров и речи"))
     _preference_commands(commands.add_parser("preferences", help="отбор по оценкам владельца"))
+    _judge_commands(commands.add_parser("judge", help="проверка и оценка Reels через Codex"))
     _sender_commands(commands.add_parser("sender", help="карточки Reels и журнал отправок"))
     feedback = commands.add_parser("feedback", help="оценки владельца и ручная проверка")
     forms = feedback.add_subparsers(dest="action", required=True)
@@ -186,6 +214,42 @@ def main() -> None:
             parser.exit(
                 130, "Обработка остановлена. После истечения срока выдачи повторите запуск.\n"
             )
+        return
+    if args.command == "judge":
+        from reels.runtime.judge import judge
+
+        try:
+            judge_report = judge(
+                args.action,
+                trial=getattr(args, "trial", None),
+                limit=getattr(args, "limit", 1),
+                show=getattr(args, "show", None),
+                resume=getattr(args, "resume", False),
+                retry=getattr(args, "retry", False),
+                model=getattr(args, "model", MODEL),
+                use_codex=getattr(args, "use_codex", False),
+            )
+            print(json.dumps(judge_report, ensure_ascii=False))
+            if args.action == "run":
+                if judge_report.get("pause"):
+                    parser.exit(3)
+                if any(
+                    judge_report.get(k)
+                    for k in (
+                        "invalid",
+                        "error",
+                        "damaged",
+                        "needs_capture",
+                        "review",
+                        "stale",
+                        "expired",
+                    )
+                ):
+                    parser.exit(1)
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            parser.exit(1, f"Ошибка оценки — {exc}\n")
+        except KeyboardInterrupt:
+            parser.exit(130, "Оценка остановлена. Повторите после истечения срока выдачи.\n")
         return
     if args.command == "preferences":
         from reels.runtime.preferences import preferences

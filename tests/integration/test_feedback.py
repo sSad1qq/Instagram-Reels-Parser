@@ -354,7 +354,7 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(original, path.read_bytes())
         for _ in range(2):
             with open_database(path) as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 8)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
                 self.assertFalse(collection_enabled(db))
                 self.assertEqual(next_offset(db, BOT), 10)
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])

@@ -13,6 +13,10 @@ _ELIGIBLE = """SELECT c.id, c.reel_code FROM captures c
     JOIN media_features f ON f.capture_id = c.id
     WHERE f.files_state != 'deleted'
       AND julianday(c.keep_until) <= julianday(? / 1000.0, 'unixepoch')
+      AND NOT EXISTS (
+          SELECT 1 FROM judge_candidates a WHERE a.capture_id = c.id
+              AND NOT EXISTS (SELECT 1 FROM judgments r WHERE r.version_id = a.version_id
+                              AND r.capture_id = a.capture_id))
       AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.reel_code = c.reel_code
                       AND j.stage != 'cleanup' AND j.state != 'done')"""
 
