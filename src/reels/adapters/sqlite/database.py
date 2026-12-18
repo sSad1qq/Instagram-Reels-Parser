@@ -18,6 +18,7 @@ _MIGRATIONS = (
     "008_preferences.sql",
     "009_judge.sql",
     "010_digest.sql",
+    "011_runtime.sql",
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 _TABLES = {
@@ -48,6 +49,12 @@ _TABLES = {
     "judge_calls",
     "digests",
     "digest_items",
+    "runtime_schedule",
+    "runtime_sessions",
+    "runtime_pressure",
+    "runtime_source_notice",
+    "runtime_calls",
+    "runtime_events",
 }
 
 

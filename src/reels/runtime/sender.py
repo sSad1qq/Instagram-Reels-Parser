@@ -104,7 +104,7 @@ def _summary(delivery: Delivery) -> str:
     return f"Карточка №{delivery.id} · {delivery.state} · попыток {delivery.attempts}"
 
 
-def _run(outbox: Outbox, settings: Settings, delivery_id: int | None) -> None:
+def send_card(outbox: Outbox, settings: Settings, delivery_id: int | None) -> Delivery | None:
     api = Telegram(settings.token)
 
     def send(delivery: Delivery) -> SentCard:
@@ -112,8 +112,12 @@ def _run(outbox: Outbox, settings: Settings, delivery_id: int | None) -> None:
         number = api.send(settings.owner, delivery.text, card=card)
         return SentCard(api.bot_id, number, card)
 
+    return send_one(outbox, send, delivery_id)
+
+
+def _run(outbox: Outbox, settings: Settings, delivery_id: int | None) -> None:
     while True:
-        result = send_one(outbox, send, delivery_id)
+        result = send_card(outbox, settings, delivery_id)
         if result is None:
             if delivery_id is not None:
                 result = outbox.get(delivery_id)

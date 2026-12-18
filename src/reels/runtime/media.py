@@ -67,7 +67,7 @@ def _process(
         )
         save_transcript(queue, lease, result)
         return result.status
-    except ModelUnavailable:
+    except (ModelUnavailable, ImportError):
         queue.release(lease)
         raise
     except InvalidCapture:

@@ -335,6 +335,9 @@ class DigestTests(PreferenceFixture):
         with closing(sqlite3.connect(path, autocommit=True)) as old:
             self.db.backup(old)
             old.executescript("""
+                DROP TABLE runtime_events; DROP TABLE runtime_calls;
+                DROP TABLE runtime_sessions; DROP TABLE runtime_schedule;
+                DROP TABLE runtime_pressure; DROP TABLE runtime_source_notice;
                 DROP TABLE digest_items; DROP TABLE digests;
                 DROP VIEW judge_candidates; DROP VIEW evaluation_inputs;
                 PRAGMA user_version=9;
@@ -348,7 +351,7 @@ class DigestTests(PreferenceFixture):
                 t: old.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in tables
             }
         with open_database(path) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 11)
             for table, rows in before.items():
                 self.assertEqual(
                     [tuple(r) for r in db.execute(f"SELECT * FROM {table} ORDER BY rowid")], rows
@@ -413,6 +416,6 @@ class DigestTests(PreferenceFixture):
             timeout=10,
             check=True,
         )
-        self.assertEqual(json.loads(result.stdout)["schema_version"], 10)
+        self.assertEqual(json.loads(result.stdout)["schema_version"], 11)
         self.assertFalse(digest("status", trial="test", day=DAY)["saved"])
         self.assertEqual(work.read_bytes(), b"untouched")

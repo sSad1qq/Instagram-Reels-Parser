@@ -29,7 +29,7 @@ def judge_notice(reason: str) -> str:
     return "Для оценки нужен вход в Codex через ChatGPT на Mac. Очередь сохранена."
 
 
-def _source_message(reason: str) -> str:
+def source_message(reason: str) -> str:
     # Не пересылаем произвольное содержимое поля из базы.
     if "вход" in reason.lower() or "ручной провер" in reason.lower():
         return "Проверь вход в Instagram на компьютере."
@@ -64,7 +64,7 @@ def reply(command: Command, status: Status, *, active: bool, trial: str | None) 
     elif command == "resume":
         lines.append("Ручная пауза снята.")
     if status.source_pause:
-        lines.append("⚠️ Источник на паузе. " + _source_message(status.source_pause))
+        lines.append("⚠️ Источник на паузе. " + source_message(status.source_pause))
         lines.append("Для проверки запусти collect с --resume.")
     elif status.enabled and active:
         lines.append("🟢 Сборщик запущен")
