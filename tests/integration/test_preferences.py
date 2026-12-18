@@ -426,7 +426,7 @@ class PreferencesTests(PreferenceFixture):
                 t: old.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in tables
             }
         with open_database(path) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 11)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
             for table, rows in previous.items():
                 self.assertEqual(
                     db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall(), rows

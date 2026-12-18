@@ -3,6 +3,7 @@
 import json
 import shutil
 import sqlite3
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -172,7 +173,9 @@ def manifest(db: sqlite3.Connection, key: str) -> tuple[sqlite3.Row, list[Artifa
     return group, items
 
 
-def verify_captures(db: sqlite3.Connection, folder: Path) -> dict[str, int]:
+def verify_captures(
+    db: sqlite3.Connection, folder: Path, *, on_file: Callable[[Path], None] | None = None
+) -> dict[str, int]:
     """Сверяем идентификаторы из заданий со снимком реестра, затем читаем файлы без блокировки."""
     # У старых заданий из схемы 2 могли быть другие входы. Ссылки на захват
     # проверяем и в обратную сторону, даже если его строка исчезла целиком.
@@ -195,9 +198,11 @@ def verify_captures(db: sqlite3.Connection, folder: Path) -> dict[str, int]:
             continue
         for item in items:
             try:
-                verify_file(folder, key, item)
+                path = verify_file(folder, key, item)
             except ValueError as exc:
                 raise ValueError(f"Задание {group['job_id']}, файл {item.number} — {exc}") from exc
+            if on_file is not None:
+                on_file(path)
             size += item.size
             total += 1
             videos += int(item.number == 0)

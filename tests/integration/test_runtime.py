@@ -351,7 +351,7 @@ class RuntimeTests(PreferenceFixture):
         with closing(sqlite3.connect(path, autocommit=True)) as db:
             self.db.backup(db)
             db.executescript("""
-                DROP TABLE runtime_events; DROP TABLE runtime_calls;
+                DROP TABLE recovery_hold; DROP TABLE runtime_events; DROP TABLE runtime_calls;
                 DROP TABLE runtime_sessions; DROP TABLE runtime_schedule;
                 DROP TABLE runtime_pressure; DROP TABLE runtime_source_notice;
                 PRAGMA user_version=10;
@@ -362,7 +362,7 @@ class RuntimeTests(PreferenceFixture):
             }
         location.initialize()
         with read_database(path) as upgraded:
-            self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 11)
+            self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 12)
             for name, rows in old.items():
                 self.assertEqual(
                     [tuple(r) for r in upgraded.execute(f"SELECT * FROM {name} ORDER BY rowid")],

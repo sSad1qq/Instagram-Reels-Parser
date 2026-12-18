@@ -113,7 +113,7 @@ class CliTests(unittest.TestCase):
             self.assertNotEqual(rows[1]["observed_at"], rows[1]["views_at"])
 
             empty = storage("init")
-            self.assertEqual(empty["schema_version"], 11)
+            self.assertEqual(empty["schema_version"], 12)
             self.assertEqual(empty["shows"], 0)
             database = root / "reels.sqlite3"
             self.assertEqual(list(root.iterdir()), [database])
@@ -162,7 +162,7 @@ class CliTests(unittest.TestCase):
             json.loads(result.stdout),
             {
                 "mode": "jobs-demo",
-                "schema_version": 11,
+                "schema_version": 12,
                 "same_job": True,
                 "attempts": 2,
                 "state": "done",

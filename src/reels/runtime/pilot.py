@@ -12,6 +12,7 @@ from reels.adapters.sqlite.control import process_choice
 from reels.adapters.sqlite.database import open_database
 from reels.adapters.sqlite.feedback import Feedback
 from reels.adapters.sqlite.jobs import JobQueue
+from reels.adapters.sqlite.outbox import Outbox
 from reels.adapters.sqlite.runtime import next_session
 from reels.adapters.synthetic import synthetic_observation
 from reels.application.collector import Capture, Limits, MediaFile
@@ -66,7 +67,7 @@ class _Answer:
         ).encode()
 
 
-def demo() -> dict[str, object]:
+def demo(*, recovery: bool = False) -> dict[str, object]:
     config = Config(
         collection_enabled=True,
         session_size=2,
@@ -76,7 +77,7 @@ def demo() -> dict[str, object]:
     )
     before = datetime(2026, 12, 18, 18, 30, tzinfo=UTC)
     with TemporaryDirectory() as work:
-        loc = Location(Path(work), "demo")
+        loc = Location(Path(work).resolve() / "source", "demo")
         loc.data.mkdir(parents=True)
         loc.initialize()
         Settings("", 7, "demo").save(loc.root / "telegram.json")
@@ -108,6 +109,8 @@ def demo() -> dict[str, object]:
         # За время сна пропущено время сборки, календарный день уже сменился.
         for hours in (3, 4):
             tick(loc, config, Permissions(), "demo", now=before + timedelta(hours=hours))
+        if recovery:
+            return _recover(loc)
         with open_database(loc.database) as db:
             result = {
                 "shows": db.execute("SELECT count(*) FROM shows").fetchone()[0],
@@ -129,3 +132,43 @@ def demo() -> dict[str, object]:
                     "attempts": 0,
                 },
             }
+
+
+def _recover(loc: Location) -> dict[str, object]:
+    from reels.runtime.recovery import backup, restore, verify
+
+    with open_database(loc.database) as db:
+        # Процесс потерян после фиксации sending. Настоящего запроса не будет.
+        Outbox(db, 7).claim()
+        store = CollectorStore(db, loc.data, Limits())
+        store.save("unfinished", _show("unfinished", 1, "New14"))
+        lease = JobQueue(db).claim("media", lease_seconds=60)
+        assert lease
+        db.execute("UPDATE jobs SET lease_until_ms=0 WHERE id=?", (lease.job_id,))
+
+    archive = loc.root.parent / "archive"
+    backup(loc, archive)
+    report = restore(archive, loc.root.parent / "restored", loc.root)
+    # Повреждаем только собственную временную копию после удачного восстановления.
+    (archive / "artifacts" / lease.spec.inputs["capture"] / "1.jpg").unlink()
+    missing_detected = False
+    try:
+        verify(archive)
+    except ValueError:
+        missing_detected = True
+    result = {
+        key: report[key] for key in ("blocked", "expired", "interrupted", "deliveries", "files")
+    }
+    return {
+        **result,
+        "missing_detected": missing_detected,
+        "ok": missing_detected
+        and result
+        == {
+            "blocked": True,
+            "expired": 1,
+            "interrupted": 1,
+            "deliveries": {"unknown": 1},
+            "files": 18,
+        },
+    }
