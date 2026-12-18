@@ -5,12 +5,14 @@ import json
 import sqlite3
 import sys
 from dataclasses import asdict
+from datetime import date
 
 from reels.adapters.synthetic import synthetic_observation
 from reels.application.collector import CLIP_SECONDS, QUEUE_LIMIT, CollectionPaused, Limits
 from reels.application.demo import Settings, run_demo
 from reels.application.judge import MODEL
 from reels.application.probe import TARGET
+from reels.domain.digest import DEFAULT_LIMIT
 
 
 def _number(value: str) -> int:
@@ -78,6 +80,25 @@ def _judge_commands(parser: argparse.ArgumentParser) -> None:
         action.add_argument("--trial", help="имя теста, обязательное при тестовой привязке")
 
 
+def _digest_commands(parser: argparse.ArgumentParser) -> None:
+    actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("demo", help="отобрать три ролика из четырёх без базы и сети")
+    preview = actions.add_parser("preview", help="показать состав без записи в базу")
+    build = actions.add_parser("build", help="зафиксировать состав и создать карточки без отправки")
+    status = actions.add_parser("status", help="показать сохранённый состав и состояния карточек")
+    status.add_argument("--date", type=date.fromisoformat, dest="day", help="дата ГГГГ-ММ-ДД")
+    for action in (preview, build, status):
+        action.add_argument("--trial", help="имя теста, обязательное при тестовой привязке")
+    for action in (preview, build):
+        action.add_argument(
+            "--limit",
+            type=_number,
+            default=DEFAULT_LIMIT,
+            help=f"максимум карточек, по умолчанию {DEFAULT_LIMIT}",
+        )
+        action.add_argument("--model", default=MODEL, help="модель уже сохранённых оценок")
+
+
 def _sender_commands(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("demo", help="воспроизвести потерю ответа без сети и настроек")
@@ -119,6 +140,7 @@ def main() -> None:
     _media_commands(commands.add_parser("media", help="локальная обработка кадров и речи"))
     _preference_commands(commands.add_parser("preferences", help="отбор по оценкам владельца"))
     _judge_commands(commands.add_parser("judge", help="проверка и оценка Reels через Codex"))
+    _digest_commands(commands.add_parser("digest", help="подборка Reels за день без отправки"))
     _sender_commands(commands.add_parser("sender", help="карточки Reels и журнал отправок"))
     feedback = commands.add_parser("feedback", help="оценки владельца и ручная проверка")
     forms = feedback.add_subparsers(dest="action", required=True)
@@ -128,7 +150,8 @@ def main() -> None:
     mark.add_argument("--trial", help="имя теста, обязательное при тестовой привязке")
     storage = commands.add_parser("storage", help="локальное хранилище SQLite")
     actions = storage.add_subparsers(dest="action", required=True)
-    actions.add_parser("init", help="создать или обновить базу в каталоге данных")
+    init = actions.add_parser("init", help="создать или обновить базу в каталоге данных")
+    init.add_argument("--trial", help="имя теста вместо рабочей базы")
     actions.add_parser("demo", help="проверить два показа в отдельной временной базе")
     verify = actions.add_parser("verify", help="сверить файлы, показы и задания без браузера")
     verify.add_argument("--trial", help="имя теста вместо рабочей базы")
@@ -278,6 +301,23 @@ def main() -> None:
         except (sqlite3.Error, OSError, ValueError) as exc:
             parser.exit(1, f"Ошибка ручной проверки — {exc}\n")
         return
+    if args.command == "digest":
+        from reels.runtime.digest import digest
+
+        try:
+            digest_report = digest(
+                args.action,
+                trial=getattr(args, "trial", None),
+                limit=getattr(args, "limit", DEFAULT_LIMIT),
+                model=getattr(args, "model", MODEL),
+                day=getattr(args, "day", None),
+            )
+            print(json.dumps(digest_report, ensure_ascii=False))
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            parser.exit(1, f"Ошибка формирования подборки — {exc}\n")
+        except KeyboardInterrupt:
+            parser.exit(130, "Сборка остановлена. Повторите команду для того же дня.\n")
+        return
     if args.command == "sender":
         from reels.adapters.telegram.api import TelegramError
         from reels.runtime.sender import DeliveryBlocked, sender
@@ -323,7 +363,7 @@ def main() -> None:
             elif args.action == "verify":
                 result = verify_storage(args.trial)
             else:
-                result = init_storage() if args.action == "init" else storage_demo()
+                result = init_storage(args.trial) if args.action == "init" else storage_demo()
             print(json.dumps(result, ensure_ascii=False))
         except (sqlite3.Error, OSError, ValueError) as exc:
             parser.exit(1, f"Ошибка хранилища — {exc}\n")

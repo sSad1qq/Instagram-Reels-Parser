@@ -46,7 +46,7 @@ class ControlTests(unittest.TestCase):
             job = JobQueue(old).enqueue(JobSpec("media", obs.reel_code, {"video": "input"}))
             old.execute("INSERT INTO collector_pause VALUES (1, 'Лента не меняется')")
         with open_database(self.path) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM measurements").fetchone()[0], 2)
             self.assertEqual(JobQueue(db).get(job.id), job)
             status = local_command(db, "status")

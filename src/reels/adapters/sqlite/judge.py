@@ -112,26 +112,35 @@ def has_saved_verdict(db: sqlite3.Connection, owner: int, show: int, model: str)
 
 
 def load_candidate(
-    db: sqlite3.Connection, owner: int, version: int, show: int, model: str
+    db: sqlite3.Connection,
+    owner: int,
+    version: int,
+    show: int,
+    model: str,
+    *,
+    for_digest: bool = False,
 ) -> tuple[JobSpec, Candidate]:
+    """Восстанавливаем тот же пакет по реестру даже после плановой очистки файлов."""
     row = db.execute(
-        """SELECT a.*, t.status, t.segments, s.caption, s.source_url, j.inputs
-           FROM judge_candidates a JOIN shows s ON s.id = a.show_id AND s.reel_code = a.reel_code
+        """SELECT a.*, t.status, t.segments, s.caption, s.source_url, j.inputs, j.input_hash
+           FROM evaluation_inputs a JOIN shows s ON s.id = a.show_id AND s.reel_code = a.reel_code
            JOIN transcripts t ON t.job_id = a.speech_job_id
            JOIN jobs j ON j.id = t.job_id
            WHERE a.recipient_id = ? AND a.version_id = ? AND a.show_id = ?
-             AND a.speech_version = ?""",
-        (owner, version, show, SPEECH_VERSION),
+             AND a.speech_version = ? AND (? OR a.files_state = 'ready')""",
+        (owner, version, show, SPEECH_VERSION, for_digest),
     ).fetchone()
     if not row:
         raise Stale
     key, code = row["capture_id"], row["reel_code"]
-    if reel_code(row["source_url"]) != code or (
-        speech_spec(code, key).encoded_inputs() != row["inputs"]
+    if (
+        reel_code(row["source_url"]) != code
+        or speech_spec(code, key).encoded_inputs() != row["inputs"]
+        or sha256(row["inputs"].encode()).hexdigest() != row["input_hash"]
     ):
         raise ValueError("Нарушена привязка показа или расшифровки")
     try:
-        examples = candidate_examples(db, owner, version, show)
+        examples = candidate_examples(db, owner, version, show, for_digest=for_digest)
     except ValueError:
         raise Stale from None
     metrics = db.execute(

@@ -1,7 +1,6 @@
 """Явный запуск оценки на Mac. В каждый момент выполняется один внешний запрос."""
 
 import json
-import re
 from collections import Counter
 from pathlib import Path
 from time import monotonic_ns
@@ -31,6 +30,7 @@ from reels.application.judge import (
     Executor,
     InvalidAnswer,
     Paused,
+    check_model,
 )
 from reels.application.media import InvalidCapture, Transcript
 from reels.runtime.bot import Settings
@@ -113,8 +113,7 @@ def run_judge(
     retry: bool = False,
     model: str = MODEL,
 ) -> dict[str, object]:
-    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", model):
-        raise ValueError("Недопустимое имя модели")
+    check_model(model)
     if retry and show is None:
         raise ValueError("Для повтора укажите --show")
     pause = queue.pause_reason("judge")

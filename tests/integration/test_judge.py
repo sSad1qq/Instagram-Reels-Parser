@@ -417,7 +417,8 @@ class JudgeTests(PreferenceFixture):
         path = self.data / "old.sqlite3"
         with closing(sqlite3.connect(path, autocommit=True)) as db:
             self.db.backup(db)
-            db.executescript("""DROP VIEW judge_candidates; DROP TABLE judge_calls;
+            db.executescript("""DROP TABLE digest_items; DROP TABLE digests;
+                DROP VIEW judge_candidates; DROP VIEW evaluation_inputs; DROP TABLE judge_calls;
                 DROP TABLE judgments; ALTER TABLE job_pauses DROP COLUMN notified;
                 PRAGMA user_version=8; INSERT INTO job_pauses VALUES ('judge','login_required');""")
             old = db.execute("SELECT * FROM preference_decisions").fetchall()
