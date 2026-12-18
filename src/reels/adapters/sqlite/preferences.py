@@ -269,12 +269,17 @@ def preferences_status(db: sqlite3.Connection, owner: int, limit: int) -> dict[s
     }
 
 
+def current_version(db: sqlite3.Connection, owner: int) -> int | None:
+    """Версия отбора с учётом исправлений, внесённых после последнего select."""
+    return _profile(db, owner).version
+
+
 def candidate_examples(
     db: sqlite3.Connection, owner: int, version: int, show: int
 ) -> list[dict[str, object]]:
-    """Контекст для будущей оценки. Не выводить личные тексты в статус и журнал."""
+    """Контекст для оценки. Не выводить личные тексты в статус и журнал."""
     revision = db.execute("PRAGMA data_version").fetchone()[0]
-    if _profile(db, owner).version != version:
+    if current_version(db, owner) != version:
         raise ValueError("Предпочтения изменились. Повторите отбор")
     rows = db.execute(
         """SELECT e.rating, e.reason, x.note, substr(s.caption, 1, 200) AS caption,
