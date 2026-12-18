@@ -197,14 +197,14 @@ def process_judge(
     return "idle"
 
 
-def _deliver(db: sqlite3.Connection, settings: Settings) -> str:
+def _deliver(db: sqlite3.Connection, settings: Settings, folder: Path) -> str:
     outbox = Outbox(db, settings.owner)
     outbox.recover()
     if outbox.to_review():
         return "review_required"
     if outbox.blocked_until_ms():
         return "rate_limited"
-    sent = send_card(outbox, settings, None)
+    sent = send_card(outbox, settings, None, folder)
     if not sent:
         return "idle"
     return sent.state
@@ -256,7 +256,7 @@ class Worker:
                     queue, folder, owner, config, self.run, Codex(loc.root), running
                 )
         if self.name == "sender":
-            return _deliver(db, settings)
+            return _deliver(db, settings, folder)
         if self.name == "bot":
             api = Telegram(settings.token)
             self.identity = self.identity or api.identity()

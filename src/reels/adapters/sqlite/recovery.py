@@ -10,7 +10,6 @@ from reels.adapters.instagram.fields import reel_url
 from reels.adapters.sqlite.collector import verify_captures
 from reels.adapters.sqlite.control import collection_enabled
 from reels.adapters.sqlite.database import (
-    SCHEMA_VERSION,
     open_database,
     read_database,
     transaction,
@@ -112,10 +111,11 @@ def summary(db: sqlite3.Connection, folder: Path) -> dict[str, object]:
 
 def archive_info(db: sqlite3.Connection, folder: Path) -> dict[str, object]:
     row = db.execute("SELECT * FROM recovery_hold WHERE id=1 AND restore_id IS NULL").fetchone()
-    if not row:
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if not row or not 1 <= row["source_schema"] <= version:
         raise ValueError("Ожидалась закрытая резервная копия")
     return {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": version,
         "source_schema": row["source_schema"],
         "trial": row["trial"],
         "created_at": row["created_at"],

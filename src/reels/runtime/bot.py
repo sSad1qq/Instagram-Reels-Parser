@@ -17,6 +17,7 @@ from reels.adapters.sqlite.control import (
     local_command,
     next_offset,
     process_choice,
+    process_reason,
     process_request,
     process_review,
     process_update,
@@ -30,6 +31,7 @@ from reels.adapters.telegram.feedback import keyboard, parse_choice
 from reels.application.control import Command, judge_notice, reply, source_message
 from reels.application.feedback import Answer, Card, Request
 from reels.application.outbox import Review
+from reels.runtime.cards import send_card_message, video_for_card
 from reels.runtime.locks import collector_active, process_lock
 from reels.runtime.paths import data_root, trial_directory
 
@@ -114,9 +116,13 @@ def _setup(root: Path, trial: str | None) -> None:
     print("Личный чат привязан. Запуск — reels bot run", flush=True)
 
 
-def _send(api: Telegram, owner: int, text: str, card: Card | None) -> int:
+def _send(
+    api: Telegram, owner: int, text: str, card: Card | None, video: bytes | None = None
+) -> int:
     def send() -> int:
-        return api.send(owner, text, card=card) if card else api.send(owner, text)
+        if card:
+            return send_card_message(api, owner, text, card, video)
+        return api.send(owner, text)
 
     try:
         return send()
@@ -128,7 +134,23 @@ def _send(api: Telegram, owner: int, text: str, card: Card | None) -> int:
         return send()
 
 
-def _confirm(api: Telegram, owner: int, callback: Callback, answer: Answer) -> None:
+def _edit(api: Telegram, owner: int, message_id: int, card: Card) -> None:
+    try:
+        api.edit(owner, message_id, card)
+    except TelegramError as exc:
+        print("Не удалось обновить кнопки. Проверьте историю.", file=sys.stderr, flush=True)
+        if isinstance(exc, TemporaryError) and exc.retry_after:
+            sleep(exc.retry_after)
+
+
+def _confirm(
+    db: sqlite3.Connection,
+    api: Telegram,
+    owner: int,
+    callback: Callback,
+    answer: Answer,
+    prefix: str,
+) -> None:
     # Даже если срок всплывающего ответа истёк, обновляем кнопки исходной карточки.
     try:
         api.answer(callback.query_id, answer.text, alert=answer.alert)
@@ -136,13 +158,16 @@ def _confirm(api: Telegram, owner: int, callback: Callback, answer: Answer) -> N
         print("Telegram не подтвердил уведомление о нажатии.", file=sys.stderr, flush=True)
         if isinstance(exc, TemporaryError) and exc.retry_after:
             sleep(exc.retry_after)
-    if answer.card and callback.markup != keyboard(answer.card):
+    if answer.card and answer.prompt:
         try:
-            api.edit(owner, callback.message_id, answer.card)
+            prompt_id = api.ask_reason(owner, callback.message_id, prefix + answer.prompt)
+            Feedback(db, owner).bind_prompt(answer.card, callback.bot_id, prompt_id)
         except TelegramError as exc:
-            print("Не удалось обновить кнопки. Проверьте историю.", file=sys.stderr, flush=True)
+            print("Telegram не подтвердил вопрос о причине.", file=sys.stderr, flush=True)
             if isinstance(exc, TemporaryError) and exc.retry_after:
                 sleep(exc.retry_after)
+    elif answer.card and callback.markup != keyboard(answer.card):
+        _edit(api, owner, callback.message_id, answer.card)
 
 
 def poll(
@@ -156,6 +181,30 @@ def poll(
     notify_source: bool = False,
 ) -> None:
     prefix = f"Тест · {settings.trial}\n" if settings.trial else ""
+    feedback = Feedback(db, settings.owner)
+
+    def respond(label: str, text: str, card: Card | None = None) -> None:
+        # Состояние уже сохранено. При потере подтверждения не шлём второй ответ.
+        video = (
+            video_for_card(db, data / "artifacts", card.code) if card and card.in_review else None
+        )
+        try:
+            number = _send(api, settings.owner, text, card, video)
+            if card:
+                feedback.bind(card, bot_id, number)
+        except TelegramError as exc:
+            print("Ответ бота не подтверждён. Запросите /status.", file=sys.stderr, flush=True)
+            if isinstance(exc, TemporaryError) and exc.retry_after:
+                sleep(exc.retry_after)
+        else:
+            print(f"Telegram подтвердил ответ на /{label}.", flush=True)
+
+    def continue_review(after: int, confirmation: str = "") -> None:
+        # Нажатие или ответ на вопрос уже учтены. Второй команды от владельца нет.
+        following = feedback.request(Request("reels", cursor=after))
+        heading = confirmation + "\n\n" if confirmation else ""
+        respond("review", prefix + heading + following.text, following.card)
+
     if notify_source and (reason := take_source_notice(db)):
         try:
             _send(api, settings.owner, prefix + "Сбор на паузе. " + source_message(reason), None)
@@ -183,40 +232,46 @@ def poll(
                 parse_choice(callback.data),
             )
             if result:
-                _confirm(api, settings.owner, callback, result)
+                _confirm(db, api, settings.owner, callback, result, prefix)
+                if result.next_after is not None:
+                    continue_review(result.next_after)
             continue
+        explanation = None
+        if (
+            event.sender == settings.owner
+            and event.reply_to
+            and event.reply_to[0] == bot_id
+            and not event.text.lstrip().startswith("/")
+        ):
+            explanation = process_reason(
+                db, bot_id, event.number, settings.owner, event.reply_to[1], event.text
+            )
         command = event.command(settings.owner, username)
-        card = None
-        if isinstance(command, Request):
+        if explanation:
+            message_id, result = explanation
+            if result.card:
+                _edit(api, settings.owner, message_id, result.card)
+            if result.next_after is not None:
+                continue_review(result.next_after, result.text)
+            else:
+                respond("feedback", prefix + result.text)
+        elif isinstance(command, Request):
             result = process_request(db, bot_id, event.number, settings.owner, command)
             if not result:
                 continue
-            text = (f"Тест · {settings.trial}\n" if settings.trial else "") + result.text
-            card = result.card
             label = "example" if command.action == "example" else "review"
+            respond(label, prefix + result.text, result.card)
         elif isinstance(command, Review):
             answer = process_review(db, bot_id, event.number, settings.owner, command)
             if answer is None:
                 continue
-            text = (f"Тест · {settings.trial}\n" if settings.trial else "") + answer
-            label = "review"
+            respond("review", prefix + answer)
         else:
             status = process_update(db, bot_id, event.number, command, owner=settings.owner)
             if command is None or status is None:
                 continue
             text = reply(command, status, active=collector_active(data), trial=settings.trial)
-            label = command
-        # Состояние уже сохранено. При потере подтверждения не шлём второй ответ.
-        try:
-            number = _send(api, settings.owner, text, card)
-            if card:
-                Feedback(db, settings.owner).bind(card, bot_id, number)
-        except TelegramError as exc:
-            print("Ответ бота не подтверждён. Запросите /status.", file=sys.stderr, flush=True)
-            if isinstance(exc, TemporaryError) and exc.retry_after:
-                sleep(exc.retry_after)
-        else:
-            print(f"Telegram подтвердил ответ на /{label}.", flush=True)
+            respond(command, text)
 
 
 def _run(root: Path) -> None:

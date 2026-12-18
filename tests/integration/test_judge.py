@@ -11,7 +11,7 @@ from io import StringIO
 from unittest.mock import Mock, patch
 
 from reels.adapters.sqlite.cleanup import cleanup
-from reels.adapters.sqlite.control import local_command
+from reels.adapters.sqlite.control import local_command, process_reason
 from reels.adapters.sqlite.database import open_database, read_database
 from reels.adapters.sqlite.feedback import Feedback
 from reels.adapters.sqlite.jobs import JobQueue
@@ -27,6 +27,7 @@ from reels.runtime.judge import judge, run_judge
 from reels.runtime.locks import process_lock
 from reels.runtime.media import run_jobs
 
+from .schema import remove_telegram_changes, with_scene_defaults
 from .test_preferences import PreferenceFixture
 
 LINE = Segment(300, 720, "Личная реплика")
@@ -92,6 +93,36 @@ class JudgeTests(PreferenceFixture):
 
     def jobs(self) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM jobs WHERE stage='judge' ORDER BY id").fetchall()
+
+    def test_only_latest_custom_reason_reaches_similar_candidate_and_never_status(self) -> None:
+        note = "Заметка о фоне"
+        self.feedback.add("Bad", "example", note)
+        previous = self.select()["version"]
+        for i, reason in enumerate(("Не нравится звук", "Затянутое вступление"), 1):
+            card = self.feedback.card("Bad")
+            self.feedback.bind(card, 23, 100 + i)
+            self.feedback.bind_prompt(card, 23, 200 + i)
+            self.update += 1
+            result = process_reason(self.db, 23, self.update, self.owner, 200 + i, reason)
+            self.assertIsNotNone(result)
+            version = self.select()["version"]
+            self.assertNotEqual(version, previous)
+            previous = version
+        self.speak()
+        self.assertEqual(self.run_batch()["подходит"], 1)
+        candidate = self.client.evaluate.call_args.args[0]
+        self.assertNotIn("custom_reason", candidate.examples[0])
+        negative = candidate.examples[1]
+        self.assertEqual(negative["reason"], "custom")
+        self.assertEqual(negative["custom_reason"], "Затянутое вступление")
+        self.assertEqual(negative["note"], note)
+        self.assertNotIn("Не нравится звук", candidate.payload())
+        self.assertNotIn("Затянутое вступление", str(judge_status(self.db, self.owner, 5)))
+        self.assertNotIn("Затянутое вступление", self.jobs()[0]["inputs"])
+        self.rate("Bad", "no", "seen")
+        self.assertEqual(self.select()["negative"], 0)
+        self.assertEqual(self.run_batch()["подходит"], 1)
+        self.assertNotIn("custom_reason", self.client.evaluate.call_args.args[0].payload())
 
     def test_scoped_input_chronology_no_secrets_and_cache_after_restart(self) -> None:
         self.db.execute(
@@ -417,6 +448,7 @@ class JudgeTests(PreferenceFixture):
         path = self.data / "old.sqlite3"
         with closing(sqlite3.connect(path, autocommit=True)) as db:
             self.db.backup(db)
+            remove_telegram_changes(db)
             db.executescript("""DROP TABLE recovery_hold;
                 DROP TABLE runtime_events; DROP TABLE runtime_calls;
                 DROP TABLE runtime_sessions; DROP TABLE runtime_schedule;
@@ -428,7 +460,8 @@ class JudgeTests(PreferenceFixture):
             old = db.execute("SELECT * FROM preference_decisions").fetchall()
         with open_database(path) as upgraded:
             self.assertEqual(
-                [tuple(r) for r in upgraded.execute("SELECT * FROM preference_decisions")], old
+                [tuple(r) for r in upgraded.execute("SELECT * FROM preference_decisions")],
+                with_scene_defaults("preference_decisions", old),
             )
             self.assertEqual(JobQueue(upgraded).pause_reason("judge"), "login_required")
             result = run_judge(

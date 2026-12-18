@@ -2,7 +2,12 @@
 
 from reels.adapters.sqlite.database import open_database, read_database
 from reels.adapters.sqlite.jobs import JobQueue
-from reels.adapters.sqlite.preferences import preferences_status, select_batch
+from reels.adapters.sqlite.preferences import (
+    configure,
+    preferences_status,
+    prepare_scenes,
+    select_batch,
+)
 from reels.application.probe import FRAME_COUNT
 from reels.domain.preferences import Example, Signature, evaluate
 from reels.runtime.bot import Settings
@@ -23,7 +28,14 @@ def _demo() -> dict[str, object]:
 
 
 def preferences(
-    action: str, *, trial: str | None = None, limit: int = 50, explore: bool = False
+    action: str,
+    *,
+    trial: str | None = None,
+    limit: int = 50,
+    explore: bool = False,
+    focus: str | None = None,
+    exclude: int | None = None,
+    include: int | None = None,
 ) -> dict[str, object]:
     if action == "demo":
         return _demo()
@@ -39,8 +51,20 @@ def preferences(
         with read_database(path) as db:
             db.execute("BEGIN")
             return {"mode": "preferences-status", **preferences_status(db, settings.owner, limit)}
-    if action != "select":
+    if action not in ("select", "configure", "scenes"):
         raise ValueError("Неизвестная команда отбора")
     with process_lock(data / "media.lock"), open_database(path) as db:
+        if action == "configure":
+            if focus is None and exclude is None and include is None:
+                raise ValueError("Укажите --focus, --exclude или --include")
+            version = configure(db, settings.owner, focus=focus, exclude=exclude, include=include)
+            return {"mode": "preferences-configure", "version": version}
+        if action == "scenes":
+            from reels.adapters.media.scene import available, scene_vector
+
+            if not available():
+                raise ValueError("Для признаков сцен нужен Mac с установленным Swift")
+            report = prepare_scenes(db, settings.owner, data / "artifacts", limit, scene_vector)
+            return {"mode": "preferences-scenes", **report}
         result = select_batch(JobQueue(db), settings.owner, limit, explore=explore)
         return {"mode": "preferences-select", **result}

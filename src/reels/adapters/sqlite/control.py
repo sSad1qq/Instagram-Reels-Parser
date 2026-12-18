@@ -145,6 +145,11 @@ def process_request(
         command = "example" if request.action == "example" else "review"
         if not _record(db, bot_id, update_id, command):
             return None
+        if request.action == "reels":
+            # Новый запрос завершает прошлый проход, в том числе при пустой очереди.
+            db.execute(
+                "DELETE FROM active_reviews WHERE bot_id=? AND recipient_id=?", (bot_id, owner)
+            )
         return Feedback(db, owner).request(request)
 
 
@@ -161,3 +166,18 @@ def process_choice(
         if not recorded:
             return None
         return Feedback(db, owner).choose(bot_id, message_id, recorded, choice)
+
+
+def process_reason(
+    db: sqlite3.Connection, bot_id: int, update_id: int, owner: int, prompt_id: int, text: str
+) -> tuple[int, Answer] | None:
+    """Версия оценки, причина и позиция опроса должны согласоваться даже после сбоя."""
+    with transaction(db):
+        feedback = Feedback(db, owner)
+        row = feedback.prompt(bot_id, prompt_id)
+        if not row:
+            return None
+        recorded = _record(db, bot_id, update_id, "feedback")
+        if not recorded:
+            return None
+        return row["message_id"], feedback.explain(row, recorded, text)

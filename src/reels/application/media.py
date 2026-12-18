@@ -13,6 +13,8 @@ from typing import Literal
 from reels.application.jobs import JobSpec
 
 FEATURE_VERSION = "rgb-edges8-ngrams-v1"
+SCENE_VERSION = "vision-feature-print-2-fit-mean-v1"
+SCENE_VECTOR_SIZE = 768
 FRAME_VECTOR_SIZE = 8 * 8 * 3 + 2 * 8 * 7
 CAPTION_VECTOR_SIZE = 1024
 SPEECH_VERSION = "whisper-small-int8-vad-v1"
@@ -51,6 +53,7 @@ class Features:
     caption: bytes | None
     video_frames: int
     audio_available: bool
+    scene: bytes | None = None
 
 
 @dataclass(frozen=True)

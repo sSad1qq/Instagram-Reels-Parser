@@ -6,6 +6,7 @@ import av
 import numpy as np
 from PIL import Image
 
+from reels.adapters.media.scene import scene_vector
 from reels.application.media import (
     Features,
     InvalidCapture,
@@ -55,4 +56,7 @@ def inspect_clip(path: Path) -> tuple[int, bool]:
 def prepare(source: Source) -> Features:
     frames = {f.number: frame_vector(f.path) for f in source.frames}
     count, audio = inspect_clip(source.clip.path) if source.clip else (0, False)
-    return Features(frames, caption_vector(source.caption), count, audio and source.has_audio)
+    scene = scene_vector(tuple(f.path for f in source.frames))
+    return Features(
+        frames, caption_vector(source.caption), count, audio and source.has_audio, scene
+    )

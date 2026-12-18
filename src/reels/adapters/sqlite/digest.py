@@ -13,7 +13,14 @@ from reels.adapters.sqlite.judge import Stale, load_candidate
 from reels.adapters.sqlite.outbox import Outbox
 from reels.adapters.sqlite.preferences import current_version, load_signature
 from reels.adapters.sqlite.storage import load_sample
-from reels.application.judge import ANALYSIS_VERSION, MODEL, Candidate, InvalidAnswer, check_model
+from reels.application.judge import (
+    ANALYSIS_VERSION,
+    MODEL,
+    Candidate,
+    InteractionVerdict,
+    InvalidAnswer,
+    check_model,
+)
 from reels.application.media import FEATURE_VERSION
 from reels.domain.digest import (
     DEFAULT_LIMIT,
@@ -68,12 +75,16 @@ def _approved(
     if not saved:
         raise Stale
     # Ещё раз проверяем подтверждения и текст перед подготовкой карточки.
-    response = {
+    response: dict[str, object] = {
         "reel_code": spec.reel_code,
         "decision": saved["decision"],
         "reason": saved["reason"],
         **{key: json.loads(saved[key]) for key in ("frames", "quotes", "missing")},
     }
+    if saved["interaction"] is not None or saved["adult_flirt"] is not None:
+        if saved["adult_flirt"] not in (0, 1):
+            raise InvalidAnswer
+        response.update(interaction=saved["interaction"], adult_flirt=bool(saved["adult_flirt"]))
     verdict = validate(json.dumps(response, ensure_ascii=False).encode(), candidate)
     signature = load_signature(db, row["capture_id"])
     if signature is None:
@@ -84,9 +95,10 @@ def _approved(
     entry = Entry(
         show,
         row["positive_id"],
-        row["positive_score"],
+        row["scene_positive"] if row["scene_positive"] is not None else row["positive_score"],
         signature.frames,
         _counters(candidate, sample.statistics.published_at),
+        isinstance(verdict, InteractionVerdict) and verdict.adult_flirt,
     )
     return _Approved(entry, saved["job_id"], verdict.reason)
 
@@ -122,7 +134,8 @@ def _inputs(
     ):
         raise ValueError("Нет актуальной версии предпочтений. Повторите preferences select")
     rows = db.execute(
-        """SELECT a.show_id, a.capture_id, s.session_id, s.position, p.positive_id, p.positive_score
+        """SELECT a.show_id, a.capture_id, s.session_id, s.position,
+                  p.positive_id, p.positive_score, p.scene_positive
            FROM evaluation_inputs a JOIN shows s ON s.id = a.show_id
            JOIN preference_decisions p ON p.version_id = a.version_id
                 AND p.capture_id = a.capture_id

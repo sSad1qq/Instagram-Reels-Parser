@@ -12,7 +12,7 @@ from reels.adapters.sqlite.collector import artifacts, manifest
 from reels.adapters.sqlite.database import transaction
 from reels.adapters.sqlite.feedback import Feedback
 from reels.adapters.sqlite.jobs import JobQueue
-from reels.adapters.sqlite.preferences import candidate_examples, current_version
+from reels.adapters.sqlite.preferences import candidate_examples, candidate_guide, current_version
 from reels.application.jobs import Job, JobSpec, Lease
 from reels.application.judge import ANALYSIS_VERSION, Candidate, Verdict
 from reels.application.media import SPEECH_VERSION, InvalidCapture, Segment, Transcript, speech_spec
@@ -42,10 +42,13 @@ def targets(queue: JobQueue, owner: int, show: int | None) -> list[tuple[int, in
                        AND a.capture_id = json_extract(jobs.inputs, '$.capture'))""",
             (owner,),
         )
+    # При ограниченном числе вызовов сначала проверяем самые явные совпадения.
     rows = db.execute(
-        """SELECT version_id, show_id FROM judge_candidates
-           WHERE recipient_id = ? AND version_id = ? AND speech_version = ?
-             AND (? IS NULL OR show_id = ?) ORDER BY show_id""",
+        """SELECT a.version_id, a.show_id FROM judge_candidates a
+           JOIN preference_decisions p ON p.version_id=a.version_id AND p.capture_id=a.capture_id
+           WHERE a.recipient_id = ? AND a.version_id = ? AND a.speech_version = ?
+             AND (? IS NULL OR a.show_id = ?)
+           ORDER BY round(p.scene_positive - p.scene_negative, 6) DESC, a.show_id""",
         (owner, version, SPEECH_VERSION, show, show),
     )
     return [(v, s) for v, s in rows]
@@ -152,7 +155,13 @@ def load_candidate(
         (f for f in artifacts(db, key) if f.number), key=lambda f: (f.time_ms, f.number)
     )
     candidate = Candidate(
-        code, tuple(frames), _speech(row), row["caption"], [dict(m) for m in metrics], examples
+        code,
+        tuple(frames),
+        _speech(row),
+        row["caption"],
+        [dict(m) for m in metrics],
+        examples,
+        candidate_guide(db, owner, version),
     )
     return candidate.spec(key, version, row["speech_job_id"], model), candidate
 
@@ -205,7 +214,8 @@ def save_verdict(
         queue.complete(lease, str(lease.job_id))
         db.execute(
             """INSERT INTO judgments(job_id, version_id, capture_id, decision, reason,
-                                     frames, quotes, missing) VALUES (?,?,?,?,?,?,?,?)""",
+                                     frames, quotes, missing, interaction, adult_flirt)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
             (
                 lease.job_id,
                 version,
@@ -216,6 +226,8 @@ def save_verdict(
                     json.dumps(result[k], ensure_ascii=False)
                     for k in ("frames", "quotes", "missing")
                 ),
+                result.get("interaction"),
+                result.get("adult_flirt"),
             ),
         )
         if verdict.decision == "на проверку":

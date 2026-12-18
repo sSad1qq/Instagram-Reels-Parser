@@ -18,6 +18,7 @@ from reels.adapters.sqlite.database import open_database, read_database
 from reels.adapters.sqlite.digest import daily_digest, saved_digest
 from reels.adapters.sqlite.feedback import Feedback
 from reels.adapters.sqlite.outbox import Outbox
+from reels.adapters.sqlite.preferences import configure
 from reels.application.judge import MODEL, Candidate
 from reels.application.media import FRAME_VECTOR_SIZE, pack_vector
 from reels.domain.digest import Entry, Frames, Selection, select
@@ -26,6 +27,7 @@ from reels.runtime.digest import digest
 from reels.runtime.judge import run_judge
 from reels.runtime.media import run_jobs
 
+from .schema import remove_telegram_changes, with_scene_defaults
 from .test_judge import SPEECH, answer
 from .test_preferences import PreferenceFixture
 
@@ -85,6 +87,43 @@ class DigestTests(PreferenceFixture):
 
     def count(self, table: str) -> int:
         return int(self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
+
+    def test_interaction_verdict_rechecked_before_ranking_and_delivery(self) -> None:
+        configure(self.db, self.owner, focus="interaction")
+        self.reel("Talk", 1, score=0.8)
+        self.reel("Gesture", 2, score=0.79)
+        self.reel("Unclear", 3)
+        self.select()
+        run_jobs(self.queue, self.store.folder, "speech", 3, speech=lambda clip: SPEECH)
+        client = Mock()
+
+        def respond(candidate: Candidate, *_: object) -> bytes:
+            self.assertIsNotNone(candidate.guide)
+            code = candidate.reel_code
+            if code == "Unclear":
+                return answer(
+                    code,
+                    decision="на проверку",
+                    interaction="unclear",
+                    adult_flirt=False,
+                    missing=["Ответ собеседника"],
+                )
+            return answer(
+                code,
+                interaction="dialogue" if code == "Talk" else "exchange",
+                adult_flirt=code == "Gesture",
+            )
+
+        client.evaluate.side_effect = respond
+        result = run_judge(self.queue, self.owner, self.store.folder, client, limit=3)
+        self.assertEqual((result["подходит"], result["на проверку"]), (2, 1))
+        self.assertIsNotNone(self.feedback.current("Unclear"))
+        self.assertEqual(shows(daily_digest(self.db, self.owner, DAY)), [3, 2])
+        self.db.execute("UPDATE judgments SET interaction='absent' WHERE adult_flirt=1")
+        checked = daily_digest(self.db, self.owner, DAY)
+        self.assertEqual(shows(checked), [2])
+        self.assertEqual(checked["stale"], 1)
+        self.assertEqual(self.count("deliveries"), 0)
 
     def test_three_cards_after_cleanup_replay_does_not_top_up(self) -> None:
         for i, code in enumerate(("One", "Two", "Three", "No", "Review"), 1):
@@ -334,6 +373,7 @@ class DigestTests(PreferenceFixture):
         path = self.home / "nine.sqlite3"
         with closing(sqlite3.connect(path, autocommit=True)) as old:
             self.db.backup(old)
+            remove_telegram_changes(old)
             old.executescript("""
                 DROP TABLE recovery_hold; DROP TABLE runtime_events; DROP TABLE runtime_calls;
                 DROP TABLE runtime_sessions; DROP TABLE runtime_schedule;
@@ -351,10 +391,11 @@ class DigestTests(PreferenceFixture):
                 t: old.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in tables
             }
         with open_database(path) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 15)
             for table, rows in before.items():
                 self.assertEqual(
-                    [tuple(r) for r in db.execute(f"SELECT * FROM {table} ORDER BY rowid")], rows
+                    [tuple(r) for r in db.execute(f"SELECT * FROM {table} ORDER BY rowid")],
+                    with_scene_defaults(table, rows),
                 )
             self.assertEqual(shows(daily_digest(db, self.owner, DAY, save=True)), [3])
         with read_database(path) as db:
@@ -416,6 +457,6 @@ class DigestTests(PreferenceFixture):
             timeout=10,
             check=True,
         )
-        self.assertEqual(json.loads(result.stdout)["schema_version"], 12)
+        self.assertEqual(json.loads(result.stdout)["schema_version"], 15)
         self.assertFalse(digest("status", trial="test", day=DAY)["saved"])
         self.assertEqual(work.read_bytes(), b"untouched")

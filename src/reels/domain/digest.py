@@ -6,10 +6,11 @@ from math import sumprod
 from reels.domain.preferences import Vector
 from reels.domain.statistics import REACTIONS
 
-RULE_VERSION = "digest-v1"
+RULE_VERSION = "digest-v2"
 DEFAULT_LIMIT = 10
 # Параметры пилота. Меняем версию при корректировке порядка или порогов.
 SCORE_GAP = 0.05
+FLIRT_BONUS = 0.02
 AGE_FACTOR = 2
 FRAME_MATCH = 0.98
 MATCH_COUNT = 4
@@ -30,6 +31,11 @@ class Entry:
     score: float
     frames: Frames
     counters: dict[str, Counter]
+    adult_flirt: bool = False
+
+    @property
+    def priority(self) -> float:
+        return round(self.score + (FLIRT_BONUS if self.adult_flirt else 0), 6)
 
 
 @dataclass(frozen=True)
@@ -40,7 +46,11 @@ class Selection:
 
 def _ahead(left: Entry, right: Entry) -> bool:
     """Разрешаем обгон по первому общему счётчику только у близких кандидатов."""
-    if left.example != right.example or round(right.score - left.score, 6) > SCORE_GAP:
+    if (
+        left.example != right.example
+        or left.adult_flirt != right.adult_flirt
+        or round(right.score - left.score, 6) > SCORE_GAP
+    ):
         return False
     for name in ("views", *REACTIONS):
         a, b = left.counters.get(name), right.counters.get(name)
@@ -60,7 +70,7 @@ def _rank(entries: list[Entry]) -> list[Entry]:
     # Сравнимость по возрасту не транзитивна. Идём от порядка по содержанию,
     # не перепрыгиваем через ролик без сопоставимого замера.
     ranked: list[Entry] = []
-    for entry in sorted(entries, key=lambda e: (-e.score, e.show)):
+    for entry in sorted(entries, key=lambda e: (-e.priority, e.show)):
         index = len(ranked)
         while index and _ahead(entry, ranked[index - 1]):
             index -= 1
