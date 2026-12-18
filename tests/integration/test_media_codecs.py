@@ -107,6 +107,39 @@ class CodecTests(unittest.TestCase):
             for record in db.execute("SELECT segments FROM transcripts"):
                 self.assertEqual(json.loads(record[0]), [])
 
+    def test_preferences_select_only_the_matching_recording_before_speech(self) -> None:
+        from reels.adapters.sqlite.control import process_choice
+        from reels.adapters.sqlite.feedback import Feedback
+        from reels.application.feedback import Choice
+        from reels.runtime.bot import Settings
+        from reels.runtime.preferences import preferences
+
+        Settings("fake", 7, None).save(self.root / "telegram.json")
+        with open_database(self.root / "reels.sqlite3") as db:
+            store = CollectorStore(db, self.root, Limits())
+            clip = MediaFile(0, 0, webm(audio=True))
+            for name, color in (("Good", "red"), ("Similar", "#fa0800"), ("Other", "blue")):
+                frames = tuple(MediaFile(i, i * 100, jpeg(color)) for i in range(1, 7))
+                original = example(name, name)
+                store.save(name, replace(original, files=(clip, *frames)))
+            feedback = Feedback(db, 7)
+            feedback.add("Good", "example")
+            card = feedback.card("Good")
+            feedback.bind(card, 10, 123)
+            process_choice(db, 10, 1, 7, 123, Choice(card.key, "yes"))
+
+        def run(action: str) -> dict[str, object]:
+            return media(action, trial=None, limit=50, show=None, apply=False)
+
+        self.assertEqual(run("prepare")["prepared"], 3)
+        self.assertEqual(run("speech"), {"mode": "media-speech"})
+        result = preferences("select")
+        self.assertEqual((result["select"], result["skip"]), (1, 1))
+        self.assertEqual(run("speech")["silence"], 1)
+        with read_database(self.root / "reels.sqlite3") as db:
+            rows = db.execute("SELECT reel_code FROM jobs WHERE stage='speech'").fetchall()
+            self.assertEqual([row[0] for row in rows], ["Similar"])
+
     def test_image_similarity_and_corrupt_media(self) -> None:
         from reels.adapters.media.features import frame_vector, inspect_clip
 

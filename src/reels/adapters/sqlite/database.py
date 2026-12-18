@@ -15,6 +15,7 @@ _MIGRATIONS = (
     "005_outbox.sql",
     "006_feedback.sql",
     "007_media.sql",
+    "008_preferences.sql",
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 _TABLES = {
@@ -38,6 +39,9 @@ _TABLES = {
     "media_features",
     "media_frames",
     "transcripts",
+    "preference_versions",
+    "preference_examples",
+    "preference_decisions",
 }
 
 
