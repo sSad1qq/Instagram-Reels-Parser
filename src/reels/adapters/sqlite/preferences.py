@@ -54,15 +54,16 @@ def _vector(blob: bytes, size: int) -> Vector:
     return values
 
 
-def _signature(db: sqlite3.Connection, row: sqlite3.Row) -> Signature | None:
+def load_signature(
+    db: sqlite3.Connection, key: str, caption: bytes | None = None
+) -> Signature | None:
     frames = db.execute(
         """SELECT vector FROM prepared_frames
            WHERE capture_id = ? ORDER BY time_ms, number""",
-        (row["id"],),
+        (key,),
     ).fetchall()
     if len(frames) != FRAME_COUNT:
         return None
-    caption = row["caption_vector"]
     try:
         return Signature(
             tuple(_vector(frame[0], FRAME_VECTOR_SIZE) for frame in frames),
@@ -98,7 +99,7 @@ def _profile(db: sqlite3.Connection, owner: int) -> Profile:
     examples = []
     sources = []
     for row in rows:
-        signature = _signature(db, row)
+        signature = load_signature(db, row["id"], row["caption_vector"])
         if signature is not None:
             examples.append(Example(row["id"], row["content_signal"] == 1, signature))
             sources.append((row["id"], row["event_id"], row["note"]))
@@ -163,7 +164,7 @@ def _candidates(
         (FEATURE_VERSION, version, owner, owner),
     )
     for row in rows:
-        signature = _signature(db, row)
+        signature = load_signature(db, row["id"], row["caption_vector"])
         if signature is None:
             invalid += 1
             continue
@@ -275,11 +276,15 @@ def current_version(db: sqlite3.Connection, owner: int) -> int | None:
 
 
 def candidate_examples(
-    db: sqlite3.Connection, owner: int, version: int, show: int
+    db: sqlite3.Connection, owner: int, version: int, show: int, *, for_digest: bool = False
 ) -> list[dict[str, object]]:
     """Контекст для оценки. Не выводить личные тексты в статус и журнал."""
     revision = db.execute("PRAGMA data_version").fetchone()[0]
-    if current_version(db, owner) != version:
+    if for_digest and not db.in_transaction:
+        raise RuntimeError("Для сверки подборки нужен единый снимок базы")
+    # Подборка сверяет версию один раз на весь снимок. Перед вызовом модели
+    # перепроверяем её для каждого показа, в том числе после внешнего запроса.
+    if not for_digest and current_version(db, owner) != version:
         raise ValueError("Предпочтения изменились. Повторите отбор")
     rows = db.execute(
         """SELECT e.rating, e.reason, x.note, substr(s.caption, 1, 200) AS caption,
@@ -287,16 +292,17 @@ def candidate_examples(
                        ELSE p.negative_score END AS score
            FROM preference_decisions p JOIN captures c ON c.id = p.capture_id
            JOIN media_features f ON f.capture_id = c.id
+           JOIN preference_versions v ON v.id = p.version_id AND v.recipient_id = ?
            JOIN preference_examples x ON x.version_id = p.version_id
                AND x.capture_id IN (p.positive_id, p.negative_id)
            JOIN feedback_events e ON e.id = x.event_id
            JOIN captures source ON source.id = x.capture_id
            JOIN shows s ON s.id = source.show_id
            WHERE p.version_id = ? AND c.show_id = ? AND p.action = 'select'
-             AND f.files_state = 'ready' AND """
+             AND (? OR f.files_state = 'ready') AND """
         + _UNSEEN
         + " ORDER BY e.rating = 'yes' DESC",
-        (version, show, owner, owner),
+        (owner, version, show, for_digest, owner, owner),
     ).fetchall()
     if db.execute("PRAGMA data_version").fetchone()[0] != revision:
         raise ValueError("База изменилась во время чтения примеров. Повторите запрос")

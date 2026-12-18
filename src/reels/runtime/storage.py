@@ -15,8 +15,8 @@ from reels.domain.statistics import Details
 from reels.runtime.paths import data_root, trial_directory
 
 
-def init_storage() -> dict[str, object]:
-    path = data_root() / "reels.sqlite3"
+def init_storage(trial: str | None = None) -> dict[str, object]:
+    path = trial_directory(data_root(), trial) / "reels.sqlite3"
     with open_database(path) as db:
         return {
             "mode": "storage-init",

@@ -17,6 +17,7 @@ _MIGRATIONS = (
     "007_media.sql",
     "008_preferences.sql",
     "009_judge.sql",
+    "010_digest.sql",
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 _TABLES = {
@@ -45,6 +46,8 @@ _TABLES = {
     "preference_decisions",
     "judgments",
     "judge_calls",
+    "digests",
+    "digest_items",
 }
 
 

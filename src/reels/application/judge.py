@@ -1,6 +1,7 @@
 """Вход оценки одного ролика. В заданиях остаются только версии и отпечатки."""
 
 import json
+import re
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 from typing import Protocol
@@ -11,6 +12,11 @@ from reels.application.media import Segment, Transcript
 
 MODEL = "gpt-6.2-sol"
 ANALYSIS_VERSION = "judge-v1"
+
+
+def check_model(model: str) -> None:
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", model):
+        raise ValueError("Недопустимое имя модели")
 
 
 class Paused(Exception):
