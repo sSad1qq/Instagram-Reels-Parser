@@ -233,7 +233,7 @@ class CollectorTests(unittest.TestCase):
             save_sample(old, "first", self.first.sample)
             job = JobQueue(old).enqueue(JobSpec("media", "Ab11", {"video": "original"}))
         with open_database(path) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 11)
             self.assertEqual(JobQueue(db).get(job.id), job)
             self.assertEqual(load_sample(db, "first", 1), self.first.sample)
             self.assertEqual(db.execute("SELECT count(*) FROM captures").fetchone()[0], 0)

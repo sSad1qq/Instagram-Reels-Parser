@@ -13,6 +13,7 @@ from reels.application.demo import Settings, run_demo
 from reels.application.judge import MODEL
 from reels.application.probe import TARGET
 from reels.domain.digest import DEFAULT_LIMIT
+from reels.runtime.commands import runtime, runtime_commands
 
 
 def _number(value: str) -> int:
@@ -137,6 +138,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="reels", description="Проверка обработки показа Reels")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("demo", help="обработать один вымышленный показ без сети")
+    runtime_commands(commands.add_parser("runtime", help="процессы и расписание на Mac"))
     _media_commands(commands.add_parser("media", help="локальная обработка кадров и речи"))
     _preference_commands(commands.add_parser("preferences", help="отбор по оценкам владельца"))
     _judge_commands(commands.add_parser("judge", help="проверка и оценка Reels через Codex"))
@@ -207,6 +209,9 @@ def main() -> None:
     check = commands.add_parser("review", help="сверить показы по кадрам без сети")
     check.add_argument("session", help="идентификатор из вывода probe")
     args = parser.parse_args()
+    if args.command == "runtime":
+        runtime(args, parser)
+        return
     if args.command == "demo":
         _demo()
         return

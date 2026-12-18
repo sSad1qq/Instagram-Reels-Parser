@@ -2,6 +2,7 @@
 
 import json
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from time import monotonic_ns
 
@@ -50,6 +51,7 @@ def _process(
     candidate: Candidate,
     executor: Executor,
     revision: int,
+    reserve_call: Callable[[Lease], bool] | None,
 ) -> str:
     start = None
 
@@ -68,6 +70,9 @@ def _process(
             if spec != lease.spec:
                 raise Stale
         queue.renew(lease, lease_seconds=_LEASE)
+        if reserve_call is not None and not reserve_call(lease):
+            queue.release(lease)
+            return "daily_limit"
         start = monotonic_ns()
         raw = executor.evaluate(candidate, images, lease.spec.inputs["model"])
         verdict = validate(raw, candidate)
@@ -112,6 +117,7 @@ def run_judge(
     resume: bool = False,
     retry: bool = False,
     model: str = MODEL,
+    reserve_call: Callable[[Lease], bool] | None = None,
 ) -> dict[str, object]:
     check_model(model)
     if retry and show is None:
@@ -144,13 +150,15 @@ def run_judge(
             counts[queue.get(job.id).state] += 1
             continue
         try:
-            status = _process(queue, owner, folder, lease, number, candidate, executor, revision)
+            status = _process(
+                queue, owner, folder, lease, number, candidate, executor, revision, reserve_call
+            )
         except LeaseLost:
             counts["expired"] += 1
             break
         processed += 1
         counts[status] += 1
-        if resume or status in ("paused", "stale") or processed >= limit:
+        if resume or status in ("paused", "stale", "daily_limit") or processed >= limit:
             break
     if not counts:
         cached = show is not None and has_saved_verdict(queue.db, owner, show, model)

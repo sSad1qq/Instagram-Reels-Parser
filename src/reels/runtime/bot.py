@@ -24,9 +24,10 @@ from reels.adapters.sqlite.control import (
 )
 from reels.adapters.sqlite.database import open_database
 from reels.adapters.sqlite.feedback import Feedback
+from reels.adapters.sqlite.runtime import take_source_notice
 from reels.adapters.telegram.api import Callback, Telegram, TelegramError, TemporaryError, Update
 from reels.adapters.telegram.feedback import keyboard, parse_choice
-from reels.application.control import Command, judge_notice, reply
+from reels.application.control import Command, judge_notice, reply, source_message
 from reels.application.feedback import Answer, Card, Request
 from reels.application.outbox import Review
 from reels.runtime.locks import collector_active, process_lock
@@ -151,9 +152,16 @@ def poll(
     bot_id: int,
     username: str,
     data: Path,
+    *,
+    notify_source: bool = False,
 ) -> None:
+    prefix = f"Тест · {settings.trial}\n" if settings.trial else ""
+    if notify_source and (reason := take_source_notice(db)):
+        try:
+            _send(api, settings.owner, prefix + "Сбор на паузе. " + source_message(reason), None)
+        except TelegramError:
+            print("Уведомление о паузе не подтверждено. Запросите /status.", file=sys.stderr)
     if reason := take_judge_notice(db):
-        prefix = f"Тест · {settings.trial}\n" if settings.trial else ""
         try:
             _send(api, settings.owner, prefix + judge_notice(reason), None)
         except TelegramError:

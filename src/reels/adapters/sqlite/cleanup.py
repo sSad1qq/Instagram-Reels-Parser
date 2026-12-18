@@ -53,17 +53,37 @@ def _remove(queue: JobQueue, folder: Path, lease: Lease) -> str:
     return "deleted"
 
 
-def cleanup(queue: JobQueue, folder: Path, limit: int, *, apply: bool) -> dict[str, int]:
+def cleanup(
+    queue: JobQueue,
+    folder: Path,
+    limit: int,
+    *,
+    apply: bool,
+    selection: tuple[int, int] | None = None,
+) -> dict[str, int]:
     # Задача на ручной проверке или с отложенным повтором не должна занимать всю партию.
     now = queue.clock_ms()
+    # Таймер не должен опередить отбор, если обработчик остановился после подготовки.
+    selected = ""
+    params: tuple[int, ...] = ()
+    if selection is not None:
+        owner, version = selection
+        selected = """ AND (EXISTS (SELECT 1 FROM preference_decisions p
+                             WHERE p.capture_id=c.id AND p.version_id=?)
+                        OR EXISTS (SELECT 1 FROM feedback_items i
+                             WHERE i.recipient_id=? AND i.reel_code=c.reel_code)
+                        OR EXISTS (SELECT 1 FROM deliveries d
+                             WHERE d.recipient_id=? AND d.reel_code=c.reel_code))"""
+        params = (version, owner, owner)
     candidates = queue.db.execute(
         _ELIGIBLE
+        + selected
         + """ AND NOT EXISTS (
                  SELECT 1 FROM jobs k WHERE k.reel_code = c.reel_code AND k.stage = 'cleanup'
                    AND (k.state IN ('review', 'needs_capture', 'done')
                         OR k.available_at_ms > ? OR k.lease_until_ms > ?))
               ORDER BY f.files_state, c.keep_until, c.id LIMIT ?""",
-        (now, now, now, limit),
+        (now, *params, now, now, limit),
     ).fetchall()
     counts = {"eligible": len(candidates), "deleted": 0, "busy": 0, "failed": 0}
     if not apply:

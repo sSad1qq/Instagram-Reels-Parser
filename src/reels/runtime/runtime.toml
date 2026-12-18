@@ -1,0 +1,25 @@
+# Локальный файл в REELS_HOME или trials/ИМЯ. Не указывайте токены и пароли.
+timezone = "Europe/Moscow"
+tick_seconds = 30
+
+# Время по местным часам. Пустое расписание выключает соответствующую задачу.
+collect_at = []  # например ["10:00", "16:30"]
+digest_at = ""   # например "20:00"
+digest_limit = 10
+
+# Для внешних действий и удаления файлов нужен также флаг при запуске.
+collection_enabled = false  # --collect
+media_enabled = false
+judging_enabled = false     # --use-codex
+bot_enabled = false         # --poll
+delivery_enabled = false    # --send
+cleanup_enabled = false     # --apply-cleanup
+
+chrome = true
+session_size = 3
+clip_seconds = 30
+queue_limit = 100
+media_bytes = 5000000000
+resume_percent = 80
+daily_calls = 0  # Задайте предел вызовов Codex в день перед включением оценки.
+model = "gpt-6.2-sol"
