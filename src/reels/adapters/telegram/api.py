@@ -2,6 +2,7 @@
 
 import json
 import re
+import secrets
 import ssl
 import sys
 from contextlib import closing
@@ -13,6 +14,7 @@ from reels.adapters.telegram.feedback import example, keyboard, review_request
 from reels.application.control import Command
 from reels.application.feedback import Card, Request
 from reels.application.outbox import Review, parse_review
+from reels.application.text import shorten
 
 
 class TelegramError(Exception):
@@ -40,6 +42,7 @@ class Update:
     sender: int | None = None
     text: str = field(default="", repr=False)
     callback: Callback | None = None
+    reply_to: tuple[int, int] | None = None  # бот и номер его сообщения в этом же чате
 
     def command(self, owner: int, username: str) -> Command | Review | Request | None:
         if self.sender != owner:
@@ -69,6 +72,29 @@ class Update:
         return None
 
 
+def _reply_to(message: object, owner: int) -> tuple[int, int] | None:
+    if not isinstance(message, dict) or any(
+        name in message for name in ("forward_origin", "forward_date", "via_bot", "sender_chat")
+    ):
+        return None
+    chat, source, mid = message.get("chat"), message.get("from"), message.get("message_id")
+    if (
+        isinstance(chat, dict)
+        and chat.get("type") == "private"
+        and type(chat.get("id")) is int
+        and chat["id"] == owner
+        and isinstance(source, dict)
+        and source.get("is_bot") is True
+        and type(source.get("id")) is int
+        and 0 < source["id"] < 2**63
+        and type(mid) is int
+        and 0 < mid < 2**63
+        and message.get("date") != 0
+    ):
+        return source["id"], mid
+    return None
+
+
 def _update(item: object) -> Update:
     if not isinstance(item, dict):
         raise TelegramError("Некорректное событие Telegram")
@@ -95,23 +121,20 @@ def _update(item: object) -> Update:
         and 0 < author["id"] == chat["id"] < 2**63
     ):
         if query is None:
-            return Update(number, author["id"], text) if isinstance(text, str) else Update(number)
-        source, message_id = msg.get("from"), msg.get("message_id")
+            if not isinstance(text, str):
+                return Update(number)
+            reply_to = _reply_to(msg.get("reply_to_message"), author["id"])
+            return Update(number, author["id"], text, reply_to=reply_to)
+        target = _reply_to(msg, author["id"])
         query_id, data = query.get("id"), query.get("data")
         if (
-            isinstance(source, dict)
-            and source.get("is_bot") is True
-            and type(source.get("id")) is int
-            and 0 < source["id"] < 2**63
-            and type(message_id) is int
-            and 0 < message_id < 2**63
-            and msg.get("date") != 0
+            target is not None
             and isinstance(query_id, str)
             and 0 < len(query_id) <= 256
             and isinstance(data, str)
             and "game_short_name" not in query
         ):
-            callback = Callback(query_id, source["id"], message_id, data, msg.get("reply_markup"))
+            callback = Callback(query_id, *target, data, msg.get("reply_markup"))
             return Update(number, author["id"], callback=callback)
     return Update(number)
 
@@ -126,6 +149,28 @@ def _tls_context() -> ssl.SSLContext:
     return ctx
 
 
+def _body(data: dict[str, object]) -> tuple[bytes, str]:
+    video = data.get("video")
+    if not isinstance(video, bytes):
+        return json.dumps(data).encode(), "application/json"
+    boundary = "reels-" + secrets.token_hex(20)
+    parts = []
+    for name, value in data.items():
+        if name == "video":
+            continue
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        header = f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"'
+        parts.append(f"{header}\r\n\r\n{text}\r\n".encode())
+    parts.append(
+        (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="video"; filename="reel.mp4"'
+            "\r\nContent-Type: video/mp4\r\n\r\n"
+        ).encode()
+    )
+    parts.extend((video, f"\r\n--{boundary}--\r\n".encode()))
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+
+
 class Telegram:
     def __init__(self, token: str):
         if not re.fullmatch(r"[1-9][0-9]{0,15}:[A-Za-z0-9_-]{20,128}", token):
@@ -138,6 +183,7 @@ class Telegram:
         return int(self._token.partition(":")[0])
 
     def _post(self, method: str, data: dict[str, object], timeout: int = 15) -> object:
+        body, content_type = _body(data)
         try:
             with closing(
                 HTTPSConnection("api.telegram.org", timeout=timeout, context=self._context)
@@ -145,8 +191,8 @@ class Telegram:
                 connection.request(
                     "POST",
                     f"/bot{self._token}/{method}",
-                    json.dumps(data).encode(),
-                    {"Content-Type": "application/json"},
+                    body,
+                    {"Content-Type": content_type},
                 )
                 with connection.getresponse() as response:
                     status = response.status
@@ -226,7 +272,7 @@ class Telegram:
             "answerCallbackQuery",
             {
                 "callback_query_id": query_id,
-                "text": text[:200],
+                "text": shorten(text, 200),
                 "show_alert": alert,
             },
         )
@@ -251,6 +297,25 @@ class Telegram:
             data["link_preview_options"] = {"is_disabled": True}
             data["reply_markup"] = keyboard(card)
         return self._receipt(self._post("sendMessage", data), owner)
+
+    def ask_reason(self, owner: int, message_id: int, text: str) -> int:
+        data: dict[str, object] = {
+            "chat_id": owner,
+            "text": text,
+            "reply_parameters": {"message_id": message_id},
+            "reply_markup": {"force_reply": True, "input_field_placeholder": "Напиши свою причину"},
+        }
+        return self._receipt(self._post("sendMessage", data), owner)
+
+    def send_video(self, owner: int, caption: str, card: Card, video: bytes) -> int:
+        data: dict[str, object] = {
+            "chat_id": owner,
+            "video": video,
+            "caption": caption,
+            "supports_streaming": True,
+            "reply_markup": keyboard(card),
+        }
+        return self._receipt(self._post("sendVideo", data, 90), owner)
 
     @staticmethod
     def _receipt(result: object, owner: int) -> int:

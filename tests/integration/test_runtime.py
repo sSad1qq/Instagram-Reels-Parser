@@ -37,6 +37,7 @@ from reels.runtime.scheduler import Busy, activity, status, tick
 from reels.runtime.supervisor import worker_loop
 from reels.runtime.workers import Worker, collect_session, process_judge
 
+from .schema import remove_telegram_changes, with_scene_defaults
 from .test_collector import example
 from .test_judge import answer
 from .test_preferences import PreferenceFixture, frame
@@ -350,6 +351,7 @@ class RuntimeTests(PreferenceFixture):
         path = location.data / "reels.sqlite3"
         with closing(sqlite3.connect(path, autocommit=True)) as db:
             self.db.backup(db)
+            remove_telegram_changes(db)
             db.executescript("""
                 DROP TABLE recovery_hold; DROP TABLE runtime_events; DROP TABLE runtime_calls;
                 DROP TABLE runtime_sessions; DROP TABLE runtime_schedule;
@@ -362,11 +364,11 @@ class RuntimeTests(PreferenceFixture):
             }
         location.initialize()
         with read_database(path) as upgraded:
-            self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 15)
             for name, rows in old.items():
                 self.assertEqual(
                     [tuple(r) for r in upgraded.execute(f"SELECT * FROM {name} ORDER BY rowid")],
-                    rows,
+                    with_scene_defaults(name, rows),
                     name,
                 )
         self.assertTrue(status(location, CONFIG)["manual_pause"])

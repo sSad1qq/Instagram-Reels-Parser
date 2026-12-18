@@ -20,6 +20,7 @@ from reels.application.feedback import Card
 from reels.application.outbox import Delivery, parse_review
 from reels.application.probe import Sample
 from reels.runtime.bot import Settings
+from reels.runtime.cards import send_card_message, video_for_card
 from reels.runtime.locks import process_lock
 from reels.runtime.paths import data_root, trial_directory
 
@@ -104,20 +105,23 @@ def _summary(delivery: Delivery) -> str:
     return f"Карточка №{delivery.id} · {delivery.state} · попыток {delivery.attempts}"
 
 
-def send_card(outbox: Outbox, settings: Settings, delivery_id: int | None) -> Delivery | None:
+def send_card(
+    outbox: Outbox, settings: Settings, delivery_id: int | None, folder: Path
+) -> Delivery | None:
     api = Telegram(settings.token)
 
     def send(delivery: Delivery) -> SentCard:
         card = Feedback(outbox.db, settings.owner).card(delivery.reel_code)
-        number = api.send(settings.owner, delivery.text, card=card)
+        video = video_for_card(outbox.db, folder, card.code)
+        number = send_card_message(api, settings.owner, delivery.text, card, video)
         return SentCard(api.bot_id, number, card)
 
     return send_one(outbox, send, delivery_id)
 
 
-def _run(outbox: Outbox, settings: Settings, delivery_id: int | None) -> None:
+def _run(outbox: Outbox, settings: Settings, delivery_id: int | None, folder: Path) -> None:
     while True:
-        result = send_card(outbox, settings, delivery_id)
+        result = send_card(outbox, settings, delivery_id, folder)
         if result is None:
             if delivery_id is not None:
                 result = outbox.get(delivery_id)
@@ -175,7 +179,7 @@ def sender(
                 if count or action == "recover":
                     print(f"Прерванных попыток переведено в unknown — {count}")
                 if action == "run":
-                    _run(outbox, settings, delivery_id)
+                    _run(outbox, settings, delivery_id, path.parent / "artifacts")
         return
     settings, path = _bound(root)
     with open_database(path) as db:

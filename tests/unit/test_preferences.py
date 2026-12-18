@@ -1,7 +1,16 @@
 import math
 import unittest
+from dataclasses import replace
 
-from reels.domain.preferences import Example, Signature, evaluate, similarity
+from reels.domain.preferences import (
+    Example,
+    InteractionGuide,
+    Signature,
+    evaluate,
+    exploration_index,
+    interaction_guide,
+    similarity,
+)
 
 
 def clip(x: float, y: float) -> Signature:
@@ -9,6 +18,46 @@ def clip(x: float, y: float) -> Signature:
 
 
 class PreferenceTests(unittest.TestCase):
+    def test_summary_counts_each_annotated_example_once_per_topic(self) -> None:
+        self.assertEqual(
+            interaction_guide(["Диалог, разговор и реакции", "Взаимодействие", "  ", "Флирт"]),
+            InteractionGuide(3, 1, 2, 1),
+        )
+
+    def test_scene_consensus_can_overrule_a_single_neighbor_on_either_side(self) -> None:
+        target = replace(clip(1, 0), scene=(1.0, 0.0))
+
+        def pool(positive: bool, scores: list[float]) -> list[Example]:
+            return [
+                Example(
+                    f"{positive}-{i}",
+                    positive,
+                    replace(clip(1, 0), scene=(score, math.sqrt(1 - score**2))),
+                )
+                for i, score in enumerate(scores)
+            ]
+
+        good = pool(True, [0.8, 0.8, 0.8, 0.1])
+        bad = pool(False, [0.85, 0.68, 0.66])
+        found = evaluate(target, good + bad)
+        self.assertEqual(found.action, "select")
+        self.assertEqual((found.scene_positive, found.scene_negative), (0.8, 0.73))
+        assert found.positive and found.negative
+        self.assertEqual(found.positive.capture_id, "True-0")
+        self.assertEqual(found.negative.score, 0.85)
+        self.assertEqual(evaluate(target, pool(True, [0.95, 0.61, 0.6]) + bad).reason, "contrast")
+        self.assertEqual(evaluate(target, pool(True, [0.8, 0.5, 0.6]) + bad).reason, "weak")
+        self.assertEqual(evaluate(target, pool(True, [0.75] * 3) + bad).action, "select")
+        self.assertIsNone(evaluate(target, good + bad[:2]).scene_positive)
+        self.assertIsNone(evaluate(clip(1, 0), good + bad).scene_negative)
+        self.assertIsNone(
+            evaluate(target, good + bad + [Example("old", False, clip(1, 0))]).scene_positive
+        )
+        self.assertEqual(evaluate(target, bad).reason, "cold_start")
+        weak = evaluate(target, pool(True, [0.6] * 3) + pool(False, [0.5] * 3))
+        self.assertEqual(exploration_index([weak]), 0)
+        self.assertIsNone(exploration_index([replace(weak, scene_negative=0.7)]))
+
     def test_no_positive_example_keeps_manual_review(self) -> None:
         candidate = clip(1, 0)
         self.assertEqual(evaluate(candidate, []).action, "review")

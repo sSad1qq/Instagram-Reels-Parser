@@ -32,7 +32,7 @@ from .test_collector import example
 _ENABLED = all(find_spec(name) for name in ("av", "faster_whisper", "PIL", "numpy"))
 
 
-def webm(*, audio: bool) -> bytes:
+def webm(*, audio: bool, jitter: bool = False) -> bytes:
     import av
     import numpy as np
 
@@ -44,6 +44,20 @@ def webm(*, audio: bool) -> bytes:
         sound = mux.add_stream("libopus", rate=48000) if audio else None
         if sound:
             sound.codec_context.layout = "mono"
+            if jitter:
+                sound.codec_context.options = {"frame_duration": "60"}
+        index = 0
+
+        def write_audio(packets: "list[av.Packet[av.AudioStream]]") -> None:
+            nonlocal index
+            for packet in packets:
+                if jitter:
+                    # Имитируем задержку старта и перекрытие соседних пакетов Chromium.
+                    ms = 81 + index * 60 - (23 if index % 2 else 0)
+                    packet.pts = packet.dts = ms * 48
+                    index += 1
+                mux.mux(packet)
+
         for i in range(10):
             pixels = np.full((32, 32, 3), 20 * i, dtype=np.uint8)
             frame = av.VideoFrame.from_ndarray(pixels, format="rgb24")
@@ -56,10 +70,10 @@ def webm(*, audio: bool) -> bytes:
                 silence.sample_rate = 48_000
                 silence.pts = i * 4800
                 silence.time_base = Fraction(1, 48_000)
-                mux.mux(sound.encode(silence))
+                write_audio(sound.encode(silence))
         mux.mux(video.encode())
         if sound:
-            mux.mux(sound.encode())
+            write_audio(sound.encode())
     return data.getvalue()
 
 

@@ -20,6 +20,9 @@ _MIGRATIONS = (
     "010_digest.sql",
     "011_runtime.sql",
     "012_recovery.sql",
+    "013_telegram.sql",
+    "014_review.sql",
+    "015_scenes.sql",
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 _TABLES = {
@@ -40,8 +43,13 @@ _TABLES = {
     "feedback_items",
     "feedback_messages",
     "feedback_events",
+    "feedback_prompts",
+    "feedback_reasons",
+    "active_reviews",
     "media_features",
     "media_frames",
+    "scene_features",
+    "preference_exclusions",
     "transcripts",
     "preference_versions",
     "preference_examples",

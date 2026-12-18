@@ -31,6 +31,7 @@ from reels.application.feedback import Request
 from reels.runtime.bot import Settings, poll
 from reels.runtime.sender import DeliveryBlocked, sender
 
+from .schema import remove_scene_changes
 from .test_bot import NAME, OWNER, TOKEN, message
 from .test_collector import example as capture
 from .test_outbox import show
@@ -63,6 +64,25 @@ def click(
             },
         },
     }
+
+
+def reason_reply(
+    number: int,
+    text: str,
+    mid: int = 402,
+    *,
+    user: int = OWNER,
+    chat: int = OWNER,
+    bot: int = BOT,
+    **changes: object,
+) -> dict[str, object]:
+    target = {
+        "from": {"is_bot": True, "id": bot},
+        "chat": {"type": "private", "id": chat},
+        "message_id": mid,
+        "date": 12345,
+    }
+    return message(number, text, user, reply_to_message=target, **changes)
 
 
 class FeedbackTests(unittest.TestCase):
@@ -108,6 +128,19 @@ class FeedbackTests(unittest.TestCase):
         self.batch = list(updates)
         poll(self.db, self.api, self.settings, BOT, NAME, self.root)
 
+    def start_review(self, *codes: str) -> None:
+        for code in codes:
+            self.feedback.add(code, "review")
+        self.run_batch(message(1, "/review reels"))
+        self.assertEqual(len(self.sends), 1)
+
+    def button(self, card: dict[str, Any], name: str) -> str:
+        for row in card["reply_markup"]["inline_keyboard"]:
+            for button in row:
+                if button["text"].removeprefix("✓ ") == name:
+                    return str(button["callback_data"])
+        self.fail(f"Нет кнопки «{name}»")
+
     def send(self) -> str:
         show(self.db)
         self.box.enqueue(1, "Ручной выбор")
@@ -121,6 +154,169 @@ class FeedbackTests(unittest.TestCase):
             for r in self.db.execute("SELECT rating, reason FROM feedback_events ORDER BY id")
         ]
 
+    def ask(self) -> str:
+        miss = self.send()
+        self.run_batch(click(1, miss))
+        rows = self.edits[-1]["reply_markup"]["inline_keyboard"]
+        self.assertEqual(rows[4][0]["text"], "Своя причина")
+        button = rows[4][0]["callback_data"]
+        self.run_batch(click(2, button), click(2, button))
+        self.assertEqual(len(self.sends), 2)
+        prompt = self.sends[-1]
+        self.assertTrue(prompt["reply_markup"]["force_reply"])
+        self.assertEqual(prompt["reply_markup"]["input_field_placeholder"], "Напиши свою причину")
+        self.assertEqual(prompt["reply_parameters"], {"message_id": 401})
+        self.assertIn("Reel №1", prompt["text"])
+        self.assertIn("Codex", prompt["text"])
+        self.assertEqual(self.rows(), [("no", None)])
+        return str(button)
+
+    def test_custom_reason_is_bound_to_question_across_restart_and_remains_in_history(self) -> None:
+        button = self.ask()
+        note = "Затянутое вступление, развязка предсказуема"
+        self.feedback.add(CODE, "example", "Исходная заметка")
+        self.batch = [reason_reply(3, note), reason_reply(3, note)]
+        with open_database(self.path) as db:
+            poll(db, self.api, self.settings, BOT, NAME, self.root)
+        self.assertEqual(len(self.sends), 3)
+        self.assertIn("Сохранил причину", self.sends[-1]["text"])
+        self.assertEqual(self.edits[-1]["message_id"], 401)
+        rows = self.edits[-1]["reply_markup"]["inline_keyboard"]
+        self.assertEqual(rows[4][0]["text"], "✓ Своя причина")
+        self.assertNotIn(note, str(rows))
+        current = self.feedback.current(CODE)
+        assert current
+        self.assertEqual(current["reason"], "custom")
+        self.assertEqual(current["custom_reason"], note)
+        self.assertEqual(current["note"], "Исходная заметка")
+        self.assertEqual(current["content_signal"], -1)
+        self.run_batch(click(4, button), click(5, rows[-1][0]["callback_data"]))
+        self.assertIn(note, self.answers[-1]["text"])
+        self.assertEqual(len(self.sends), 3)
+        self.run_batch(click(6, rows[1][0]["callback_data"]), reason_reply(7, "Поздний ответ"))
+        self.assertIn("изменилась", self.sends[-1]["text"])
+        current = self.feedback.current(CODE)
+        assert current
+        self.assertEqual((current["rating"], current["custom_reason"]), ("yes", None))
+        self.run_batch(message(8, "/review history 1"), message(9, "/status"))
+        self.assertIn(note, self.sends[-2]["text"])
+        self.assertNotIn(
+            note, self.sends[-1]["text"] + self.log.getvalue() + self.errors.getvalue()
+        )
+        self.assertEqual(self.rows(), [("no", None), ("no", None), ("yes", None)])
+        self.assertNotIn("Поздний ответ".encode(), self.path.read_bytes())
+
+    def test_two_questions_accept_answers_in_reverse_order(self) -> None:
+        self.ask()
+        self.run_batch(message(3, LINK.replace(CODE, "Other")))
+        miss = self.sends[-1]["reply_markup"]["inline_keyboard"][1][1]["callback_data"]
+        self.run_batch(click(4, miss, 403))
+        button = self.edits[-1]["reply_markup"]["inline_keyboard"][4][0]["callback_data"]
+        self.run_batch(click(5, button, 403))
+        self.run_batch(
+            reason_reply(6, "Много рекламы", 404),
+            reason_reply(7, "Затянуто\n  начало"),
+            reason_reply(8, "Запоздалый ответ", 404),
+        )
+        for code, text in ((CODE, "Затянуто начало"), ("Other", "Много рекламы")):
+            current = self.feedback.current(code)
+            assert current
+            self.assertEqual(current["custom_reason"], text)
+        self.assertEqual([r["message_id"] for r in self.edits[-2:]], [403, 401])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM feedback_reasons").fetchone()[0], 2)
+
+    def test_unsigned_forwarded_and_unrelated_text_cannot_explain_a_miss(self) -> None:
+        self.ask()
+        self.run_batch(
+            message(3, "Простой текст"),
+            reason_reply(4, "Чужой отправитель", user=2),
+            reason_reply(5, "Чужая карточка", 401),
+            reason_reply(6, "Другой бот", bot=BOT + 1),
+            reason_reply(7, "Чужой чат", chat=OWNER + 1),
+            reason_reply(8, "Пересылка", forward_origin={}),
+            reason_reply(9, "/status"),
+        )
+        self.assertEqual(len(self.sends), 3)
+        self.assertIn("Показов", self.sends[-1]["text"])
+        for i, invalid in enumerate((" ", "а" * 301, LINK, "\x00причина"), 10):
+            self.run_batch(reason_reply(i, invalid))
+            self.assertIn("300", self.sends[-1]["text"])
+        self.assertEqual(self.rows(), [("no", None)])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM feedback_items").fetchone()[0], 1)
+        self.run_batch(reason_reply(14, "Слишком много текста"))
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_reason_rollback_lost_confirmation_and_no_prompt_receipt(self) -> None:
+        self.ask()
+        self.db.execute("""CREATE TEMP TRIGGER fail_reason BEFORE INSERT ON feedback_reasons
+                        BEGIN SELECT RAISE(ABORT, 'fail'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.run_batch(reason_reply(3, "Причина"))
+        self.assertEqual(next_offset(self.db, BOT), 3)
+        self.assertEqual(self.rows(), [("no", None)])
+        self.db.execute("DROP TRIGGER fail_reason")
+        with patch.object(Telegram, "send", side_effect=TemporaryError()) as send:
+            self.run_batch(reason_reply(3, "Причина"))
+            self.run_batch(reason_reply(3, "Причина"))
+            send.assert_called_once()
+        self.assertEqual(next_offset(self.db, BOT), 4)
+        button = self.edits[-1]["reply_markup"]["inline_keyboard"][4][0]["callback_data"]
+        with patch.object(Telegram, "ask_reason", side_effect=TemporaryError()) as ask:
+            self.run_batch(click(4, button), click(4, button))
+            ask.assert_called_once()
+        self.run_batch(reason_reply(5, "Непривязанный ответ", 403))
+        self.assertEqual(len(self.rows()), 2)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM feedback_prompts").fetchone()[0], 1)
+
+    def test_long_reason_history_keeps_every_message_and_fits_telegram(self) -> None:
+        self.ask()
+        notes = [f"{i:02} " + "🔥" * 297 for i in range(10)]
+        self.run_batch(reason_reply(3, notes[0]))
+        number = 4
+        for note in notes[1:]:
+            button = self.edits[-1]["reply_markup"]["inline_keyboard"][4][0]["callback_data"]
+            self.run_batch(click(number, button))
+            self.run_batch(reason_reply(number + 1, note, 400 + len(self.sends)))
+            number += 2
+        history = self.edits[-1]["reply_markup"]["inline_keyboard"][-1][0]["callback_data"]
+        self.run_batch(click(number, history))
+        self.assertLessEqual(len(self.answers[-1]["text"].encode("utf-16-le")), 400)
+        self.assertIn("/review history 1", self.answers[-1]["text"])
+        pages = []
+        command = "/review history 1"
+        for i in range(1, 5):
+            self.run_batch(message(number + i, command))
+            page = self.sends[-1]["text"]
+            self.assertLessEqual(len(page.encode("utf-16-le")), 8192)
+            pages.append(page)
+            if "Ещё — " not in page:
+                break
+            command = page.rsplit("Ещё — ", 1)[1]
+        self.assertEqual(len(pages), 2)
+        for note in notes:
+            self.assertEqual("".join(pages).count(note), 1)
+
+    def test_rating_labels_keep_existing_callbacks_and_match_help(self) -> None:
+        self.run_batch(message(1, LINK), message(2, "/help"))
+        markup = self.sends[0]["reply_markup"]
+        yes, no, unsure = markup["inline_keyboard"][1]
+        self.assertEqual(
+            [yes["text"], no["text"], unsure["text"]], ["Халяль", "Харам", "Не уверен"]
+        )
+        self.assertIn("После «Харам» выбери причину", self.sends[1]["text"])
+        key = self.db.execute("SELECT button_key FROM feedback_messages").fetchone()[0]
+        self.assertEqual(yes["callback_data"], f"f:{key}:yes")
+        self.assertEqual(no["callback_data"], f"f:{key}:no")
+        self.assertEqual(unsure["callback_data"], f"f:{key}:unsure")
+        # Нажатие на старой клавиатуре приходит с прежними подписями.
+        yes["text"], no["text"] = "Подходит", "Мимо"
+        self.run_batch(click(3, f"f:{key}:no", reply_markup=markup))
+        self.assertEqual(self.rows(), [("no", None)])
+        self.assertIn("Харам", self.answers[-1]["text"])
+        updated = self.edits[-1]["reply_markup"]["inline_keyboard"][1]
+        self.assertEqual([b["text"] for b in updated], ["Халяль", "✓ Харам", "Не уверен"])
+        self.assertEqual(updated[1]["callback_data"], no["callback_data"])
+
     def test_delivery_miss_reason_correction_history_and_restart(self) -> None:
         miss = self.send()
         self.run_batch(click(1, miss), click(1, miss))
@@ -129,7 +325,7 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(self.answers[0]["callback_query_id"], "query1")
         self.assertEqual(self.edits[-1]["message_id"], 401)
         rows = self.edits[-1]["reply_markup"]["inline_keyboard"]
-        self.assertEqual(rows[1][1]["text"], "✓ Мимо")
+        self.assertEqual(rows[1][1]["text"], "✓ Харам")
         self.assertEqual(
             [b["text"] for r in rows[2:4] for b in r],
             ["Сюжет", "Подача", "Мало просмотров", "Уже видел"],
@@ -143,18 +339,18 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(current["reason"], "views")
         self.run_batch(click(3, yes))
         corrected = self.edits[-1]["reply_markup"]
-        self.assertEqual(corrected["inline_keyboard"][1][0]["text"], "✓ Подходит")
+        self.assertEqual(corrected["inline_keyboard"][1][0]["text"], "✓ Халяль")
         self.assertEqual(len(corrected["inline_keyboard"]), 3)
         history = corrected["inline_keyboard"][-1][0]["callback_data"]
         self.run_batch(click(4, yes, reply_markup=corrected), click(5, history))
         self.assertEqual(len(self.edits), 3)
         self.assertTrue(self.answers[-1]["show_alert"])
-        self.assertIn("Подходит\nМимо · мало просмотров\nМимо", self.answers[-1]["text"])
+        self.assertIn("Халяль\nХарам · мало просмотров\nХарам", self.answers[-1]["text"])
         self.run_batch(click(6, reason), click(7, miss), click(8, reason))
         self.assertIn("изменилась", self.answers[-1]["text"])
         self.run_batch(click(9, yes), message(10, "/status"))
-        self.assertIn("Подходит — 1", self.sends[-1]["text"])
-        self.assertIn("Мимо — 0", self.sends[-1]["text"])
+        self.assertIn("Халяль — 1", self.sends[-1]["text"])
+        self.assertIn("Харам — 0", self.sends[-1]["text"])
         self.assertEqual(len(self.sends), 2)
         with open_database(self.path) as reopened:
             self.assertEqual(next_offset(reopened, BOT), 11)
@@ -200,14 +396,15 @@ class FeedbackTests(unittest.TestCase):
         self.assertIsNone(current["content_signal"])
         self.assertIsNone(Feedback(self.db, OWNER + 1).current(CODE))
         self.run_batch(message(6, "/review reels"))
-        self.assertIn("/review reels 1", self.sends[-1]["text"])
+        self.assertIn("После оценки пришлю следующий", self.sends[-1]["text"])
         keyboard = self.sends[-1]["reply_markup"]["inline_keyboard"]
         self.assertEqual(keyboard[1][2]["text"], "✓ Не уверен")
+        self.assertEqual(keyboard[2][0]["text"], "Пропустить")
         self.run_batch(message(7, "/review reels 1"))
         self.assertIn(CODE.lower(), self.sends[-1]["text"])
         self.run_batch(message(8, "/review history 1"))
         self.assertIn("Не уверен", self.sends[-1]["text"])
-        self.assertIn("Подходит", self.sends[-1]["text"])
+        self.assertIn("Халяль", self.sends[-1]["text"])
         show(self.db)
         self.box.enqueue(1, "Тест")
         sender("run", send=True, delivery_id=1)
@@ -311,6 +508,21 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(len(self.edits), 1)
         self.assertEqual(self.rows(), [("no", None)])
 
+    def test_v13_upgrade_keeps_old_review_buttons_but_does_not_start_a_pass(self) -> None:
+        self.start_review("First", "Second")
+        remove_scene_changes(self.db)
+        self.db.executescript("DROP TABLE active_reviews; PRAGMA user_version=13;")
+        self.batch = [click(2, self.button(self.sends[0], "Халяль"))]
+        with open_database(self.path) as upgraded:
+            self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 15)
+            self.assertFalse(upgraded.execute("SELECT 1 FROM active_reviews").fetchone())
+            poll(upgraded, self.api, self.settings, BOT, NAME, self.root)
+            self.assertFalse(upgraded.execute("PRAGMA foreign_key_check").fetchall())
+        self.assertEqual(len(self.sends), 1)
+        self.assertEqual(self.rows(), [("yes", None)])
+        self.run_batch(message(3, "/review reels"))
+        self.assertIn("Second", self.sends[-1]["text"])
+
     def test_v5_upgrade_keeps_old_sent_cards_and_does_not_expose_unconfirmed(self) -> None:
         path = self.root / "v5.db"
         folder = files("reels.adapters.sqlite")
@@ -356,7 +568,7 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(original, path.read_bytes())
         for _ in range(2):
             with open_database(path) as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 15)
                 self.assertFalse(collection_enabled(db))
                 self.assertEqual(next_offset(db, BOT), 10)
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
@@ -373,6 +585,128 @@ class FeedbackTests(unittest.TestCase):
             self.assertTrue(Outbox(db, OWNER).resolve(key, "sent"))
             self.assertIsNotNone(Feedback(db, OWNER).current("Unclear"))
             self.assertEqual(db.execute("SELECT count(*) FROM feedback_messages").fetchone()[0], 0)
+
+    def test_review_advances_once_per_card_and_defers_unsure_until_another_pass(self) -> None:
+        self.start_review("First", "Second", "Third", "Fourth")
+        yes = self.button(self.sends[0], "Халяль")
+        self.run_batch(click(2, yes), click(2, yes), click(3, yes))
+        self.assertEqual(len(self.sends), 2)
+        self.assertIn("Second", self.sends[-1]["text"])
+        unsure = self.button(self.sends[1], "Не уверен")
+        self.run_batch(click(4, unsure, 402))
+        self.assertIn("Third", self.sends[-1]["text"])
+        self.run_batch(click(5, self.button(self.sends[2], "Харам"), 403))
+        self.assertEqual(len(self.sends), 3)
+        self.assertIn("Выбери причину", self.answers[-1]["text"])
+        reason = self.button(self.edits[-1], "Подача")
+        self.run_batch(click(6, reason, 403), click(7, reason, 403))
+        self.assertEqual(len(self.sends), 4)
+        self.assertIn("Fourth", self.sends[-1]["text"])
+        self.run_batch(click(8, self.button(self.sends[3], "Халяль"), 404))
+        self.assertIn("Вернуться к отложенным", self.sends[4]["text"])
+        self.assertFalse(self.db.execute("SELECT 1 FROM active_reviews").fetchone())
+        self.assertEqual(
+            self.rows(),
+            [("yes", None), ("unsure", None), ("no", None), ("no", "style"), ("yes", None)],
+        )
+        self.run_batch(message(9, "/review reels"))
+        self.assertIn("Second", self.sends[5]["text"])
+        self.run_batch(click(10, self.button(self.sends[5], "Не уверен"), 406))
+        self.assertEqual(len(self.rows()), 5)
+        self.assertIn("Вернуться к отложенным", self.sends[6]["text"])
+        self.assertEqual(len(self.sends), 7)
+        self.assertFalse(self.db.execute("SELECT 1 FROM deliveries").fetchone())
+
+    def test_review_waits_for_valid_custom_reason_across_restart(self) -> None:
+        self.start_review("First", "Second")
+        self.run_batch(click(2, self.button(self.sends[0], "Харам")))
+        self.run_batch(click(3, self.button(self.edits[-1], "Своя причина")))
+        self.assertTrue(self.sends[-1]["reply_markup"]["force_reply"])
+        self.run_batch(reason_reply(4, "а" * 301))
+        self.assertIn("Ответь ещё раз", self.sends[2]["text"])
+        self.assertEqual(self.rows(), [("no", None)])
+        self.batch = [reason_reply(5, "Растянули вступление")] * 2
+        with open_database(self.path) as reopened:
+            poll(reopened, self.api, self.settings, BOT, NAME, self.root)
+        self.assertEqual(len(self.sends), 4)
+        self.assertIn("Сохранил причину", self.sends[3]["text"])
+        self.assertIn("Second", self.sends[3]["text"])
+        self.assertNotIn("Растянули", self.sends[3]["text"])
+        saved = self.feedback.current("First")
+        assert saved
+        self.assertEqual(saved["custom_reason"], "Растянули вступление")
+        self.run_batch(reason_reply(6, "Поздний ответ"))
+        self.assertIn("уже изменилась", self.sends[-1]["text"])
+        self.run_batch(click(7, self.button(self.sends[3], "Халяль"), 404))
+        self.assertIn("Все ролики в очереди оценены", self.sends[-1]["text"])
+        self.assertEqual(len(self.sends), 6)
+
+    def test_skip_works_once_and_cannot_bypass_an_outstanding_reason(self) -> None:
+        self.start_review("First", "Second", "Third")
+        skip = self.button(self.sends[0], "Пропустить")
+        self.run_batch(click(2, skip), click(3, skip))
+        self.assertEqual(len(self.sends), 2)
+        self.assertEqual(self.rows(), [])
+        self.run_batch(click(4, self.button(self.sends[1], "Харам"), 402))
+        preset = self.button(self.edits[-1], "Сюжет")
+        self.assertNotIn("Пропустить", str(self.edits[-1]))
+        self.assertNotIn("Без причины", str(self.edits[-1]))
+        self.run_batch(click(5, self.button(self.edits[-1], "Своя причина"), 402))
+        self.run_batch(click(6, self.button(self.sends[1], "Пропустить"), 402))
+        self.assertEqual(len(self.sends), 3)
+        self.assertEqual(self.rows(), [("no", None)])
+        self.run_batch(click(7, preset, 402))
+        self.assertIn("Third", self.sends[-1]["text"])
+        self.run_batch(reason_reply(8, "Запоздалый ответ", 403))
+        self.assertIn("уже изменилась", self.sends[-1]["text"])
+        self.assertEqual(len(self.sends), 5)
+        self.assertEqual(self.rows(), [("no", None), ("no", "plot")])
+        self.run_batch(click(9, self.button(self.sends[3], "Халяль"), 404))
+        self.assertIn("Вернуться к отложенным", self.sends[-1]["text"])
+        self.run_batch(message(10, "/review reels"))
+        self.assertIn("First", self.sends[-1]["text"])
+
+    def test_only_latest_review_card_advances_not_corrections_examples_or_history(self) -> None:
+        self.start_review("First", "Second", "Third")
+        self.run_batch(message(2, "/review reels 1"), message(3, LINK))
+        self.run_batch(
+            click(4, self.button(self.sends[0], "Халяль")),
+            click(5, self.button(self.sends[2], "Халяль"), 403),
+            click(6, self.button(self.sends[0], "Харам")),
+        )
+        self.run_batch(click(7, self.button(self.edits[-1], "История оценок")))
+        self.assertEqual(len(self.sends), 3)
+        self.run_batch(click(8, self.button(self.sends[1], "Халяль"), 402))
+        self.assertEqual(len(self.sends), 4)
+        self.assertIn("Third", self.sends[-1]["text"])
+        self.run_batch(message(9, "/review reels 99"))
+        self.run_batch(click(10, self.button(self.sends[3], "Халяль"), 404))
+        self.assertEqual(len(self.sends), 5)
+        self.assertFalse(self.db.execute("SELECT 1 FROM active_reviews").fetchone())
+
+    def test_review_rollback_keeps_position_but_uncertain_send_does_not_repeat(self) -> None:
+        self.start_review("First", "Second")
+        yes = self.button(self.sends[0], "Халяль")
+        self.db.execute("""CREATE TEMP TRIGGER fail_vote AFTER INSERT ON feedback_events
+                        BEGIN SELECT RAISE(ABORT, 'fail'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.run_batch(click(2, yes))
+        self.assertEqual(next_offset(self.db, BOT), 2)
+        self.assertTrue(self.db.execute("SELECT 1 FROM active_reviews").fetchone())
+        self.db.execute("DROP TRIGGER fail_vote")
+        with (
+            patch.object(Telegram, "edit", side_effect=TemporaryError()),
+            patch.object(Telegram, "_receipt", side_effect=TemporaryError()),
+        ):
+            self.run_batch(click(2, yes), click(2, yes), click(3, yes))
+        self.assertEqual(self.rows(), [("yes", None)])
+        self.assertEqual(len(self.sends), 2)
+        self.assertFalse(self.db.execute("SELECT 1 FROM active_reviews").fetchone())
+        self.run_batch(click(4, self.button(self.sends[1], "Халяль"), 402))
+        self.assertIn("Кнопка недоступна", self.answers[-1]["text"])
+        self.run_batch(message(5, "/review reels"))
+        self.assertEqual(len(self.sends), 3)
+        self.assertIn("Second", self.sends[-1]["text"])
 
     def test_manual_review_is_separate_from_delivery_and_has_no_send_side_effect(self) -> None:
         show(self.db)
@@ -440,7 +774,7 @@ class FeedbackTests(unittest.TestCase):
         self.run_batch(message(27, "/review history 1"))
         self.assertIn("/review history 1 6", self.sends[-1]["text"])
         self.run_batch(message(28, "/review history 1 6"))
-        self.assertEqual(self.sends[-1]["text"].count("Мимо"), 5)
+        self.assertEqual(self.sends[-1]["text"].count("Харам"), 5)
         self.assertNotIn("Ещё", self.sends[-1]["text"])
         private = process_request(self.db, BOT, 29, OWNER + 1, Request("history", item_id=1))
         assert private
@@ -460,8 +794,8 @@ class FeedbackTests(unittest.TestCase):
         self.assertFalse(empty.exists())
         self.assertEqual(result.stderr, "")
         data = json.loads(result.stdout)
-        self.assertEqual(data["history"], ["Мимо", "Мимо · мало просмотров", "Подходит"])
-        self.assertEqual(data["current"], "Подходит")
+        self.assertEqual(data["history"], ["Харам", "Харам · мало просмотров", "Халяль"])
+        self.assertEqual(data["current"], "Халяль")
         self.assertTrue(data["duplicate_ignored"])
         show(self.db)
         for args in (["--trial", "other"], []):

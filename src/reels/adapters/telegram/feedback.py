@@ -4,7 +4,7 @@ import re
 import unicodedata
 
 from reels.adapters.instagram.fields import reel_code, reel_url
-from reels.application.feedback import RATINGS, REASONS, Card, Choice, Request
+from reels.application.feedback import CUSTOM_REASON, RATINGS, REASONS, Card, Choice, Request
 
 
 def example(text: str, *, explicit: bool) -> Request | None:
@@ -48,9 +48,9 @@ def parse_choice(data: str) -> Choice | None:
     match = re.fullmatch(r"f:([0-9a-f]{20}):([a-z]+)(?::([1-9][0-9]{0,18}))?", data)
     if match:
         key, action, revision = match.groups()
-        if not revision and (action in RATINGS or action == "history"):
+        if not revision and (action in RATINGS or action in ("history", "skip")):
             return Choice(key, action)
-        if revision and action in REASONS and int(revision) < 2**63:
+        if revision and (action in REASONS or action == "custom") and int(revision) < 2**63:
             return Choice(key, action, int(revision))
     return None
 
@@ -71,6 +71,9 @@ def keyboard(card: Card) -> dict[str, list[list[dict[str, str]]]]:
             button(k, text, k == card.reason, f":{card.revision}") for k, text in REASONS.items()
         ]
         rows.extend((options[:2], options[2:]))
+        rows.append([button("custom", CUSTOM_REASON, card.reason == "custom", f":{card.revision}")])
+    elif card.in_review:
+        rows.append([button("skip", "Пропустить", False)])
     if card.rating:
         rows.append([button("history", "История оценок", False)])
     return {"inline_keyboard": rows}

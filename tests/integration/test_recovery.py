@@ -9,6 +9,8 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, redirect_stdout
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from importlib.resources import files
 from io import StringIO
 from multiprocessing import get_context
 from pathlib import Path
@@ -16,8 +18,9 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from reels.adapters.sqlite.cleanup import cleanup
-from reels.adapters.sqlite.control import next_offset, process_update
+from reels.adapters.sqlite.control import next_offset, process_reason, process_update
 from reels.adapters.sqlite.database import open_database, read_database
+from reels.adapters.sqlite.feedback import Feedback
 from reels.adapters.sqlite.jobs import JobQueue
 from reels.adapters.sqlite.outbox import Outbox
 from reels.adapters.sqlite.recovery import confirm, status
@@ -35,6 +38,7 @@ from reels.runtime.scheduler import tick
 from reels.runtime.sender import sender
 from reels.runtime.supervisor import worker_loop
 
+from .schema import remove_telegram_changes
 from .test_collector import example
 from .test_judge import SPEECH, answer
 from .test_preferences import PreferenceFixture
@@ -256,7 +260,58 @@ class RecoveryTests(PreferenceFixture):
             backup(self.loc, self.base / "broken")
         self.assertFalse((self.base / "broken").exists())
 
+    def test_previous_archive_is_checked_in_place_and_only_the_restore_is_upgraded(self) -> None:
+        self.add("First")
+        self.rate("First", "no", "style")
+        info = backup(self.loc, self.archive)
+        path = self.archive / "snapshot.sqlite3"
+        with closing(sqlite3.connect(path, autocommit=True)) as old:
+            remove_telegram_changes(old)
+            old.execute("ALTER TABLE recovery_hold RENAME TO new_hold")
+            old.executescript(
+                files("reels.adapters.sqlite").joinpath("012_recovery.sql").read_text()
+            )
+            old.executescript("""INSERT INTO recovery_hold
+                SELECT id, created_at, 12, trial, restore_id FROM new_hold;
+                DROP TABLE new_hold; PRAGMA user_version=12;""")
+        original = path.read_bytes()
+        info.update(schema_version=12, source_schema=12, sha256=sha256(original).hexdigest())
+        (self.archive / "manifest.json").write_text(json.dumps(info))
+        self.assertEqual(verify(self.archive), info)
+        result = restore(self.archive, self.restored.root, self.loc.root)
+        self.assertTrue(result["blocked"])
+        self.assertEqual(path.read_bytes(), original)
+        with read_database(self.restored.database) as db:
+            current = Feedback(db, self.owner).current("First")
+            assert current
+            self.assertEqual(current["reason"], "style")
+            self.assertIsNone(current["custom_reason"])
+            self.assertEqual(
+                db.execute("SELECT source_schema FROM recovery_hold").fetchone()[0], 12
+            )
+
+    def test_custom_reason_and_open_reply_survive_backup(self) -> None:
+        self.add("Miss")
+        self.rate("Miss", "no")
+        card = self.feedback.card("Miss")
+        self.feedback.bind(card, 23, 305)
+        self.feedback.bind_prompt(card, 23, 306)
+        process_reason(self.db, 23, 90, self.owner, 306, "Слишком шумно")
+        revised = self.feedback.card("Miss")
+        self.feedback.bind(revised, 23, 308)
+        self.feedback.bind_prompt(revised, 23, 309)
+        result = self.copy()
+        self.assertNotIn("Слишком шумно", (self.archive / "manifest.json").read_text())
+        confirm(self.restored.database, "test", str(result["restore_id"]), [])
+        with open_database(self.restored.database) as db:
+            current = Feedback(db, self.owner).current("Miss")
+            assert current
+            self.assertEqual(current["custom_reason"], "Слишком шумно")
+            self.assertIsNotNone(process_reason(db, 23, 91, self.owner, 309, "Плохой звук"))
+            self.assertEqual(db.execute("SELECT count(*) FROM feedback_reasons").fetchone()[0], 2)
+
     def test_wal_v11_snapshot_does_not_migrate_source_or_copy_credentials(self) -> None:
+        remove_telegram_changes(self.db)
         self.db.execute("DROP TABLE recovery_hold")
         self.db.execute("PRAGMA user_version=11")
         self.db.execute("PRAGMA journal_mode=WAL")

@@ -126,7 +126,7 @@ class SenderTests(unittest.TestCase):
                 rows[0],
                 [{"text": "Открыть Reel", "url": "https://www.instagram.com/reel/Demo_01x/"}],
             )
-            self.assertEqual([b["text"] for b in rows[1]], ["Подходит", "Мимо", "Не уверен"])
+            self.assertEqual([b["text"] for b in rows[1]], ["Халяль", "Харам", "Не уверен"])
             for button in rows[1]:
                 self.assertLessEqual(len(button["callback_data"].encode()), 64)
         with open_database(self.path) as db:

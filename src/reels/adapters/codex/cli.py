@@ -9,7 +9,12 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from reels.adapters.codex.contract import INSTRUCTIONS, SCHEMA
+from reels.adapters.codex.contract import (
+    INSTRUCTIONS,
+    INTERACTION_INSTRUCTIONS,
+    INTERACTION_SCHEMA,
+    SCHEMA,
+)
 from reels.application.judge import Candidate, ExecutionError, Paused
 
 # read-only самого CLI ограничивает запись команд, но не чтение данных приложения.
@@ -174,7 +179,11 @@ class Codex:
             work = Path(temp).resolve()
             if work.is_relative_to(self.root) or any((p / ".git").exists() for p in work.parents):
                 raise ValueError("Для временных файлов Codex нужен отдельный каталог вне Git")
-            (work / "schema.json").write_text(json.dumps(SCHEMA), encoding="utf-8")
+            schema, instructions = SCHEMA, INSTRUCTIONS
+            if candidate.guide is not None:
+                schema = INTERACTION_SCHEMA
+                instructions += INTERACTION_INSTRUCTIONS
+            (work / "schema.json").write_text(json.dumps(schema), encoding="utf-8")
             args = [
                 "exec",
                 "--model",
@@ -210,7 +219,7 @@ class Codex:
                 name = f"{frame.number}.jpg"
                 (work / name).write_bytes(data)
                 args.extend(["--image", name])
-            prompt = (INSTRUCTIONS + "\n" + candidate.payload()).encode()
+            prompt = (instructions + "\n" + candidate.payload()).encode()
             code, out, err = _run(self.root, work, [*args, "-"], prompt)
             if code:
                 _failure(out, err)

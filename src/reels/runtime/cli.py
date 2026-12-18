@@ -51,8 +51,15 @@ def _preference_commands(parser: argparse.ArgumentParser) -> None:
         "--explore", action="store_true", help="дать оценить один непривычный ролик на версию"
     )
     status = actions.add_parser("status", help="показать примеры и решения без личного текста")
-    for action in (select, status):
+    scenes = actions.add_parser("scenes", help="добавить признаки сцен к сохранённым примерам")
+    configure = actions.add_parser("configure", help="изменить ориентир и состав примеров")
+    configure.add_argument("--focus", choices=("examples", "interaction"))
+    toggle = configure.add_mutually_exclusive_group()
+    toggle.add_argument("--exclude", type=_number, help="исключить пример по номеру")
+    toggle.add_argument("--include", type=_number, help="вернуть пример по номеру")
+    for action in (select, status, scenes, configure):
         action.add_argument("--trial", help="имя теста, обязательное при тестовой привязке")
+    for action in (select, status, scenes):
         action.add_argument("--limit", type=_number, default=50, help="размер партии, обычно 50")
 
 
@@ -293,8 +300,13 @@ def main() -> None:
                 trial=getattr(args, "trial", None),
                 limit=getattr(args, "limit", 50),
                 explore=getattr(args, "explore", False),
+                focus=getattr(args, "focus", None),
+                exclude=getattr(args, "exclude", None),
+                include=getattr(args, "include", None),
             )
             print(json.dumps(preference_report, ensure_ascii=False))
+            if preference_report.get("failed"):
+                parser.exit(1)
         except (sqlite3.Error, OSError, ValueError) as exc:
             parser.exit(1, f"Ошибка отбора — {exc}\n")
         except KeyboardInterrupt:

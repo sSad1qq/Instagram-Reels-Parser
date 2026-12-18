@@ -4,10 +4,11 @@ import json
 import unittest
 from dataclasses import asdict, replace
 
-from reels.adapters.codex.contract import SCHEMA, validate
+from reels.adapters.codex.contract import INTERACTION_SCHEMA, SCHEMA, validate
 from reels.application.collector import Artifact
-from reels.application.judge import Candidate, InvalidAnswer
+from reels.application.judge import Candidate, InteractionVerdict, InvalidAnswer
 from reels.application.media import Segment, Transcript
+from reels.domain.preferences import InteractionGuide
 
 QUOTE = Segment(10, 620, "Здесь две фигуры.")
 CANDIDATE = Candidate(
@@ -33,6 +34,39 @@ def answer(**changes: object) -> bytes:
 
 
 class ContractTests(unittest.TestCase):
+    def test_interaction_requires_evidence_and_does_not_require_flirting(self) -> None:
+        guide = InteractionGuide(4, 3, 2, 1)
+        focused = replace(CANDIDATE, guide=guide)
+        self.assertEqual(json.loads(focused.payload())["interaction_profile"], asdict(guide))
+        self.assertNotEqual(focused.spec("k", 7, 3, "one"), CANDIDATE.spec("k", 7, 3, "one"))
+        dialogue = answer(interaction="dialogue", adult_flirt=False, frames=[])
+        result = validate(dialogue, focused)
+        self.assertIsInstance(result, InteractionVerdict)
+        self.assertEqual(list(asdict(result)), INTERACTION_SCHEMA["required"])
+        self.assertEqual(result.decision, "подходит")
+        exchange = answer(interaction="exchange", adult_flirt=True, quotes=[])
+        silent = replace(focused, speech=Transcript("no_speech"))
+        self.assertEqual(validate(exchange, silent).decision, "подходит")
+        review = answer(
+            interaction="unclear", adult_flirt=False, decision="на проверку", missing=["Ответ"]
+        )
+        self.assertEqual(validate(review, focused).decision, "на проверку")
+        no = answer(interaction="absent", adult_flirt=False, decision="мимо")
+        self.assertEqual(validate(no, focused).decision, "мимо")
+        with self.assertRaises(InvalidAnswer):
+            validate(dialogue, CANDIDATE)
+        for raw in (
+            answer(),
+            answer(interaction="absent", adult_flirt=True),
+            answer(interaction="unclear", adult_flirt=False),
+            answer(interaction="exchange", adult_flirt=False, frames=[]),
+            answer(interaction="dialogue", adult_flirt=1),
+            answer(interaction="absent", adult_flirt=True, decision="мимо"),
+            answer(interaction="unknown", adult_flirt=False),
+        ):
+            with self.subTest(raw=raw), self.assertRaises(InvalidAnswer):
+                validate(raw, focused)
+
     def test_schema_and_exact_evidence(self) -> None:
         result = validate(answer(), CANDIDATE)
         self.assertEqual(list(asdict(result)), SCHEMA["required"])

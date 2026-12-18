@@ -12,6 +12,7 @@ from reels.adapters.sqlite.jobs import JobQueue
 from reels.application.jobs import Job, Lease
 from reels.application.media import (
     FEATURE_VERSION,
+    SCENE_VERSION,
     SPEECH_VERSION,
     Features,
     InvalidCapture,
@@ -92,6 +93,17 @@ def save_features(queue: JobQueue, lease: Lease, features: Features) -> None:
             "INSERT INTO media_frames VALUES (?, ?, ?)",
             ((key, number, vector) for number, vector in features.frames.items()),
         )
+        if features.scene is not None:
+            save_scene(queue.db, key, features.scene)
+
+
+def save_scene(db: sqlite3.Connection, key: str, vector: bytes) -> None:
+    db.execute(
+        """INSERT INTO scene_features(capture_id, version, vector) VALUES (?, ?, ?)
+           ON CONFLICT(capture_id) DO UPDATE
+           SET version=excluded.version, vector=excluded.vector""",
+        (key, SCENE_VERSION, vector),
+    )
 
 
 def save_transcript(queue: JobQueue, lease: Lease, result: Transcript) -> None:

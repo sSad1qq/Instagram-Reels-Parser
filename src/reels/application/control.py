@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
+from reels.application.feedback import CUSTOM_REASON, RATINGS
+
 Command = Literal["status", "pause", "resume", "help", "pair"]
 
 
@@ -50,7 +52,10 @@ def reply(command: Command, status: Status, *, active: bool, trial: str | None) 
                 "/pause — остановиться перед следующим показом",
                 "/resume — снять ручную паузу",
                 "/review — сверить спорные отправки",
-                "/review reels — оценить следующий ролик",
+                "/review reels — начать проверку. После оценки пришлю следующий ролик.",
+                f"После «{RATINGS['no']}» выбери причину или нажми «{CUSTOM_REASON}» "
+                "и ответь на вопрос.",
+                "/review history НОМЕР — история оценок и причин",
                 "Пришли ссылку на Reel для оценки или /example ССЫЛКА заметка.",
                 "Чтобы изменить оценку, нажми другую кнопку под роликом.",
             )
@@ -116,9 +121,7 @@ def reply(command: Command, status: Status, *, active: bool, trial: str | None) 
                 (
                     "",
                     "Оценки роликов",
-                    f"Подходит — {ratings.get('yes', 0)}",
-                    f"Мимо — {ratings.get('no', 0)}",
-                    f"Не уверен — {ratings.get('unsure', 0)}",
+                    *(f"{label} — {ratings.get(key, 0)}" for key, label in RATINGS.items()),
                     f"Без оценки — {ratings.get('unrated', 0)}",
                     "Ручная оценка — /review reels",
                 )

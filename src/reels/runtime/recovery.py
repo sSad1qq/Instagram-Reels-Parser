@@ -139,7 +139,9 @@ def verify(source: Path) -> dict[str, object]:
     digest = _digest(path)
     if not isinstance(saved, dict) or saved.get("sha256") != digest:
         raise ValueError("Не совпала контрольная сумма SQLite")
-    with read_database(path) as db:
+    with read_database(path, allow_older=True) as db:
+        if db.execute("PRAGMA user_version").fetchone()[0] < 12:
+            raise ValueError("Для восстановления нужна резервная копия Reels")
         info = archive_info(db, folder)
     info["sha256"] = digest
     # В Python 1 == True и 0 == False. В манифесте числа и флаги не взаимозаменяемы.
@@ -160,7 +162,7 @@ def restore(source: Path, target: Path, root: Path) -> dict[str, object]:
         _copy(source / _SNAPSHOT, path)
         if _digest(path) != info["sha256"]:
             raise ValueError("Копия SQLite изменилась во время восстановления")
-        with read_database(path) as db:
+        with read_database(path, allow_older=True) as db:
             _media(db, source / "artifacts", data / "artifacts")
         changes = restore_state(path)
         result = status(path, trial)

@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from reels.adapters.codex.cli import Codex, _command, _failure, _run
 from reels.application.collector import Artifact
 from reels.application.judge import MODEL, Candidate, ExecutionError, Paused
 from reels.application.media import Transcript
+from reels.domain.preferences import InteractionGuide
 
 
 class CodexTests(unittest.TestCase):
@@ -49,6 +51,24 @@ class CodexTests(unittest.TestCase):
             "reels.adapters.codex.cli._run", return_value=(0, b"", b"Logged in using ChatGPT\n")
         ):
             self.client.check_login()
+
+    def test_focus_changes_both_schema_and_instructions_without_extra_notes(self) -> None:
+        candidate = replace(self.candidate, guide=InteractionGuide(5, 3, 2, 1))
+
+        def check(
+            root: Path, work: Path, args: list[str], prompt: bytes
+        ) -> tuple[int, bytes, bytes]:
+            schema = json.loads((work / "schema.json").read_bytes())
+            self.assertIn("interaction", schema["required"])
+            self.assertIn("adult_flirt", schema["required"])
+            self.assertIn("живой разговор", prompt.decode())
+            self.assertTrue(prompt.decode().endswith(candidate.payload()))
+            self.assertNotIn("interaction_profile", str(args))
+            (work / "result.json").write_bytes(b"result")
+            return 0, b"", b""
+
+        with patch("reels.adapters.codex.cli._run", side_effect=check):
+            self.assertEqual(self.client.evaluate(candidate, (b"a", b"b"), MODEL), b"result")
 
     def test_inputs_stdin_order_read_only_and_temporary_files(self) -> None:
         seen = []

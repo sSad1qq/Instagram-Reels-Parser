@@ -20,6 +20,13 @@ class RankingTests(unittest.TestCase):
         self.first = item(1, 0.9, views=Counter(1000, 3600))
         self.second = item(2, 0.85, views=Counter(800, 1800))
 
+    def test_optional_bonus_only_changes_close_calls(self) -> None:
+        ordinary = item(1, 0.80, views=Counter(1000, 600))
+        bonus = replace(item(2, 0.79, views=Counter(50, 900)), adult_flirt=True)
+        self.assertEqual(select([ordinary, bonus], {}, 2).shows, [2, 1])
+        self.assertEqual(select([replace(ordinary, score=0.83), bonus], {}, 2).shows, [1, 2])
+        self.assertEqual(select([ordinary], {}, 2).shows, [1])
+
     def test_compare_rates_only_within_similar_content_and_age(self) -> None:
         self.assertEqual(select([self.first, self.second], {}, 1).shows, [2])
         for other in (

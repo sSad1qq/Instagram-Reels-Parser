@@ -9,9 +9,10 @@ from typing import Protocol
 from reels.application.collector import Artifact
 from reels.application.jobs import JobSpec, PauseReason
 from reels.application.media import Segment, Transcript
+from reels.domain.preferences import InteractionGuide
 
 MODEL = "gpt-6.2-sol"
-ANALYSIS_VERSION = "judge-v1"
+ANALYSIS_VERSION = "judge-v2"
 
 
 def check_model(model: str) -> None:
@@ -48,6 +49,12 @@ class Verdict:
     missing: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class InteractionVerdict(Verdict):
+    interaction: str
+    adult_flirt: bool
+
+
 @dataclass(frozen=True, repr=False)
 class Candidate:
     reel_code: str
@@ -56,6 +63,7 @@ class Candidate:
     caption: str | None
     metrics: list[dict[str, object]]
     examples: list[dict[str, object]]
+    guide: InteractionGuide | None = None
 
     def payload(self) -> str:
         data = {
@@ -66,6 +74,8 @@ class Candidate:
             "metrics": self.metrics,
             "examples": self.examples,
         }
+        if self.guide is not None:
+            data["interaction_profile"] = asdict(self.guide)
         return json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
     def spec(self, capture: str, version: int, speech_job: int, model: str) -> JobSpec:
