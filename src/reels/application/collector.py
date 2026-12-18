@@ -40,6 +40,7 @@ class Capture:
     sample: Sample
     files: tuple[MediaFile, ...] = ()
     has_audio: bool | None = None
+    recording_issues: tuple[str, ...] = ()
 
     def validate(self) -> None:
         if self.sample.observation is None:

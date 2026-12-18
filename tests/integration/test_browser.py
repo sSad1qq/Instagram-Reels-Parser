@@ -3,6 +3,12 @@
 import os
 import unittest
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from playwright.sync_api import Page
+
+    from reels.adapters.instagram.feed import Snapshot
 
 
 @unittest.skipUnless(os.getenv("REELS_BROWSER_TESTS") == "1", "нужен тестовый Chromium")
@@ -470,6 +476,160 @@ class BrowserTests(unittest.TestCase):
             self.assertNotIn("a.b", output.getvalue())
             self.assertNotIn("instagram.com", output.getvalue())
 
+    def _recording_page(self, *, autoplay: bool = False) -> tuple["Page", "Snapshot"]:
+        from playwright.sync_api import sync_playwright
+
+        from reels.adapters.instagram.browser import FEED
+        from reels.adapters.instagram.feed import wait_card
+
+        body = (Path(__file__).parents[1] / "fixtures" / "feed.html").read_text()
+        pw = self.enterContext(sync_playwright())
+        args = ["--autoplay-policy=no-user-gesture-required"] if autoplay else []
+        browser = self.enterContext(pw.chromium.launch(args=args))
+        ctx = self.enterContext(browser.new_context(offline=True))
+        ctx.route("**/*", lambda route: route.fulfill(content_type="text/html", body=body))
+        page = ctx.new_page()
+        page.goto(FEED)
+        return page, wait_card(page)
+
+    def test_empty_webm_retries_all_frames_on_same_player(self) -> None:
+        from base64 import b64encode
+
+        from reels.adapters.instagram.collector import record
+
+        page, snap = self._recording_page(autoplay=True)
+        # Звуковая дорожка live, но до остановки первой записи данных нет.
+        # Момент возобновления задаёт событие, а не скорость машины в CI.
+        page.evaluate("""async () => {
+            await dest.context.suspend();
+            const osc = dest.context.createOscillator();
+            osc.connect(dest); osc.start();
+            window.attempts = [];
+            window.MediaRecorder = class extends MediaRecorder {
+                start(...args) {
+                    if (this.stream.getVideoTracks().length) {
+                        attempts.push(document.querySelector('video').currentTime);
+                        if (attempts.length === 1) {
+                            this.addEventListener("stop", () => dest.context.resume());
+                        }
+                    }
+                    return super.start(...args);
+                }
+            };
+        }""")
+        shot = record(page, "retry", 1, snap, 2)
+        starts = page.evaluate("attempts")
+        self.assertEqual(len(starts), 2)
+        self.assertEqual(shot.recording_issues, ("empty",))
+        self.assertEqual([item.number for item in shot.files], list(range(7)))
+        self.assertTrue(shot.has_audio)
+        clip, *frames = shot.files
+        self.assertIn(b"V_VP8", clip.data)
+        self.assertIn(b"A_OPUS", clip.data)
+        self.assertGreater(len(clip.data), 1000)
+        # Проверяем сам сигнал генератора, одного заголовка Opus недостаточно.
+        duration, signal = page.evaluate(
+            """async data => {
+                const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+                const audio = await dest.context.decodeAudioData(bytes.buffer);
+                return [audio.duration, audio.getChannelData(0).some(x => Math.abs(x) > 0.01)];
+            }""",
+            b64encode(clip.data).decode(),
+        )
+        self.assertGreater(duration, 1.3)
+        self.assertTrue(signal)
+        self.assertGreater(clip.time_ms, starts[0] * 1000 + 1000)
+        self.assertTrue(all(frame.time_ms >= clip.time_ms for frame in frames))
+        self.assertEqual(page.evaluate("position"), 1)
+        self.assertTrue(page.evaluate("stream.getTracks().every(t => t.readyState === 'live')"))
+
+    def test_stalled_audio_keeps_video_and_reports_unavailable_sound(self) -> None:
+        import json
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from tempfile import TemporaryDirectory
+
+        from reels.adapters.artifacts import verify_file
+        from reels.adapters.instagram.collector import record
+        from reels.adapters.sqlite.collector import CollectorStore, artifacts
+        from reels.adapters.sqlite.database import open_database
+        from reels.application.collector import Limits
+        from reels.runtime.collector import _consume
+
+        work = self.enterContext(TemporaryDirectory())
+        db = self.enterContext(open_database(Path(work) / "trial.db"))
+        page, snap = self._recording_page()
+        page.evaluate("() => dest.context.suspend()")
+        shot = record(page, "silent", 1, snap, 2)
+        store = CollectorStore(db, Path(work), Limits())
+        with redirect_stdout(StringIO()) as output:
+            _consume(store, "silent", iter([shot]), 1, False)
+        report = json.loads(output.getvalue().splitlines()[-1])
+        self.assertEqual(report["video_issues"], {"empty": 1, "audio_unavailable": 1})
+        self.assertEqual(report["video_recovered"], 1)
+        self.assertEqual(report["files_created"], 7)
+        self.assertEqual(report["video_files"], 1)
+        self.assertEqual(report["jobs_created"], 1)
+        key, has_audio = db.execute("SELECT id,has_audio FROM captures").fetchone()
+        self.assertEqual(has_audio, 0)
+        clip = verify_file(store.folder, key, artifacts(db, key)[0]).read_bytes()
+        self.assertIn(b"V_VP8", clip)
+        self.assertNotIn(b"A_OPUS", clip)
+        self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], 1)
+
+    def test_retry_rejects_replaced_source_and_limits_transient_failures(self) -> None:
+        from unittest.mock import patch
+
+        from reels.adapters.instagram.collector import record
+
+        page, snap = self._recording_page()
+        page.evaluate("""() => {
+            window.starts = 0;
+            window.MediaRecorder = class extends MediaRecorder {
+                start(...args) {
+                    if (this.stream.getVideoTracks().length) {
+                        starts++;
+                        throw new Error("личный текст");
+                    }
+                    return super.start(...args);
+                }
+            };
+        }""")
+        # Даже после двух сбоев остаётся один комплект JPEG, без третьей попытки.
+        shot = record(page, "limit", 1, snap, 2)
+        self.assertEqual(page.evaluate("starts"), 2)
+        self.assertEqual(shot.recording_issues, ("setup", "setup"))
+        self.assertEqual([item.number for item in shot.files], list(range(1, 7)))
+
+        # Код и DOM-элемент остаются прежними, меняется только сам поток.
+        def swap(_: object) -> "Snapshot":
+            page.evaluate("document.querySelector('video').srcObject = stream.clone()")
+            return snap
+
+        with patch("reels.adapters.instagram.collector.read", side_effect=swap):
+            changed = record(page, "source", 1, snap, 2)
+        self.assertIsNone(changed.sample.observation)
+        self.assertEqual(changed.files, ())
+        self.assertEqual(page.evaluate("starts"), 3)
+
+    def test_recording_denied_is_not_retried_or_logged_verbatim(self) -> None:
+        from reels.adapters.instagram.collector import record
+
+        page, snap = self._recording_page()
+        page.evaluate("""() => {
+            window.starts = 0;
+            window.MediaRecorder = class extends MediaRecorder {
+                start() {
+                    starts++;
+                    throw new DOMException("личный текст", "SecurityError");
+                }
+            };
+        }""")
+        shot = record(page, "denied", 1, snap, 2)
+        self.assertEqual(page.evaluate("starts"), 1)
+        self.assertEqual(shot.recording_issues, ("denied",))
+        self.assertEqual([item.number for item in shot.files], list(range(1, 7)))
+
     def test_collection_discards_changed_card_and_wrong_link(self) -> None:
         from unittest.mock import patch
 
@@ -591,6 +751,8 @@ class BrowserTests(unittest.TestCase):
             self.assertEqual(result["shows"], 1)
             self.assertEqual(result["jobs_created"], 1)
             self.assertEqual(result["video_files"], 0)
+            self.assertEqual(result["video_issues"], {"unsupported": 1})
+            self.assertEqual(result["video_recovered"], 0)
             self.assertEqual(result["files_created"], 6)
 
     def test_owner_pause_before_scroll_can_resume_same_batch(self) -> None:

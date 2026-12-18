@@ -43,7 +43,8 @@ def _consume(
 ) -> None:
     samples: list[Sample] = []
     events: Counter[str] = Counter()
-    created = files = clips = 0
+    video_issues: Counter[str] = Counter()
+    created = files = clips = recovered = 0
     status = "прервано"
     try:
         for index in range(1, count + 1):
@@ -59,6 +60,9 @@ def _consume(
                 created += 1
                 files += added
                 clips += int(capture.has_audio is not None)
+                video_issues.update(capture.recording_issues)
+                if capture.has_audio is not None and capture.recording_issues:
+                    recovered += 1
             label = sample.reason or ("новое задание" if added else "повторный замер")
             print(f"{index}/{count} — {label}", flush=True)
             if resume and index == 1 and not sample.observation and store.paused():
@@ -84,6 +88,8 @@ def _consume(
             jobs_created=created,
             files_created=files,
             video_files=clips,
+            video_recovered=recovered,
+            video_issues=dict(video_issues),
             queue=store.backlog(),
             media_bytes=store.used,
         )
