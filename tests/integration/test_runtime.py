@@ -351,7 +351,7 @@ class RuntimeTests(PreferenceFixture):
         with closing(sqlite3.connect(path, autocommit=True)) as db:
             self.db.backup(db)
             db.executescript("""
-                DROP TABLE runtime_events; DROP TABLE runtime_calls;
+                DROP TABLE recovery_hold; DROP TABLE runtime_events; DROP TABLE runtime_calls;
                 DROP TABLE runtime_sessions; DROP TABLE runtime_schedule;
                 DROP TABLE runtime_pressure; DROP TABLE runtime_source_notice;
                 PRAGMA user_version=10;
@@ -362,7 +362,7 @@ class RuntimeTests(PreferenceFixture):
             }
         location.initialize()
         with read_database(path) as upgraded:
-            self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 11)
+            self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 12)
             for name, rows in old.items():
                 self.assertEqual(
                     [tuple(r) for r in upgraded.execute(f"SELECT * FROM {name} ORDER BY rowid")],
@@ -494,45 +494,60 @@ class RuntimeCliTests(unittest.TestCase):
             )
             temp.replace(loc.config)
 
-        def wait_for(media: bool) -> None:
+        ticks = self.home / "ticks.jsonl"
+
+        def wait_for(media: bool, starts: int) -> None:
             until = monotonic() + 15
             while monotonic() < until:
                 active = activity(loc.data)
                 if active["media"] == media and active["judge"] and active["run"]:
-                    return
+                    # Блокировка берётся до записи started. При выключении сам работник
+                    # может выйти раньше, чем таймер прочитает обновлённую настройку.
+                    with read_database(loc.database) as db:
+                        count = db.execute(
+                            "SELECT count(*) FROM runtime_events "
+                            "WHERE component='media' AND event='started'"
+                        ).fetchone()[0]
+                    lines = ticks.read_text().splitlines(keepends=True)
+                    if count == starts and lines and lines[-1].endswith("\n"):
+                        if json.loads(lines[-1])["enabled"]["media"] == media:
+                            return
                 if process.poll() is not None:
                     break
                 sleep(0.05)
             self.fail(f"Процессы не перешли в ожидаемое состояние: {activity(loc.data)}")
 
         configure(True)
-        with subprocess.Popen(
-            [*self.command, "run", "--use-codex"],
-            env=self.env,
-            cwd=self.home,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        ) as process:
+        with (
+            ticks.open("w") as output,
+            subprocess.Popen(
+                [*self.command, "run", "--use-codex"],
+                env=self.env,
+                cwd=self.home,
+                stdout=output,
+                stderr=subprocess.PIPE,
+                text=True,
+            ) as process,
+        ):
             try:
-                wait_for(True)
+                wait_for(True, 1)
                 self.assertEqual(self.invoke("worker", "media", "--once", ok=False).returncode, 3)
                 configure(False)
-                wait_for(False)
+                wait_for(False, 1)
                 configure(True)
-                wait_for(True)
+                wait_for(True, 2)
             finally:
                 if process.poll() is None:
                     process.terminate()
                 try:
-                    out, err = process.communicate(timeout=15)
+                    _, err = process.communicate(timeout=15)
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
                     raise
         self.assertEqual(process.returncode, 130, err)
         self.assertNotIn("Traceback", err)
-        self.assertGreaterEqual(out.count("runtime-tick"), 3)
+        self.assertGreaterEqual(ticks.read_text().count("runtime-tick"), 3)
         self.assertFalse(any(activity(loc.data).values()))
         with read_database(loc.database) as db:
             rows = dict(

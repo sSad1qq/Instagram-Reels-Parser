@@ -19,6 +19,7 @@ _MIGRATIONS = (
     "009_judge.sql",
     "010_digest.sql",
     "011_runtime.sql",
+    "012_recovery.sql",
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 _TABLES = {
@@ -55,6 +56,7 @@ _TABLES = {
     "runtime_source_notice",
     "runtime_calls",
     "runtime_events",
+    "recovery_hold",
 }
 
 
@@ -96,8 +98,13 @@ def _migrate(db: sqlite3.Connection) -> None:
             raise ValueError("В базе Reels отсутствуют обязательные таблицы")
 
 
+def require_active(db: sqlite3.Connection) -> None:
+    if db.execute("SELECT 1 FROM recovery_hold").fetchone():
+        raise ValueError("Запись заблокирована до сверки. Выполните reels recovery status")
+
+
 @contextmanager
-def open_database(path: Path) -> Iterator[sqlite3.Connection]:
+def open_database(path: Path, *, recovery: bool = False) -> Iterator[sqlite3.Connection]:
     """Один процесс открывает своё подключение. Ожидание занятой БД ограничено."""
     try:
         path.touch(mode=0o600, exist_ok=False)
@@ -108,11 +115,13 @@ def open_database(path: Path) -> Iterator[sqlite3.Connection]:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
         _migrate(db)
+        if not recovery:
+            require_active(db)
         yield db
 
 
 @contextmanager
-def read_database(path: Path) -> Iterator[sqlite3.Connection]:
+def read_database(path: Path, *, allow_older: bool = False) -> Iterator[sqlite3.Connection]:
     """Проверка не создаёт БД и не переводит старую схему на новую версию."""
     if path.is_symlink() or not path.is_file():
         raise ValueError("Нужен существующий файл базы Reels")
@@ -120,7 +129,8 @@ def read_database(path: Path) -> Iterator[sqlite3.Connection]:
         db.row_factory = sqlite3.Row
         if db.execute("PRAGMA application_id").fetchone()[0] != _APPLICATION_ID:
             raise ValueError("Файл не является базой Reels")
-        if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version != SCHEMA_VERSION and not (allow_older and 1 <= version < SCHEMA_VERSION):
             raise ValueError("Для проверки нужна текущая версия базы")
         if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise ValueError("Нарушена целостность базы")

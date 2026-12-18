@@ -6,7 +6,7 @@ from collections.abc import Callable
 from time import time_ns
 
 from reels.adapters.instagram.fields import reel_code, reel_url
-from reels.adapters.sqlite.database import transaction
+from reels.adapters.sqlite.database import require_active, transaction
 from reels.adapters.sqlite.feedback import Feedback
 from reels.adapters.sqlite.storage import load_sample
 from reels.application.outbox import (
@@ -98,6 +98,7 @@ class Outbox:
         if self.db.in_transaction:
             raise RuntimeError("Выдача отправки требует отдельной транзакции")
         with transaction(self.db):
+            require_active(self.db)
             if self.blocked_until_ms() is not None:
                 return None
             now = self.clock_ms()

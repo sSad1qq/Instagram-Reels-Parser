@@ -337,9 +337,11 @@ class FeedbackTests(unittest.TestCase):
                         attempts = 1, available_at_ms = NULL WHERE id = 1""")
             old.execute("""INSERT INTO delivery_attempts
                         VALUES(1, 1, 1000, 1001, 'sent', '1234567890', NULL, NULL)""")
-            delivery = box.claim()
-            assert delivery
-            box.finish(delivery, "unknown")
+            # В схеме 5 ещё нет блокировки восстановления, которую проверяет claim.
+            old.execute("""UPDATE deliveries SET state = 'unknown',
+                        attempts = 1, available_at_ms = NULL WHERE id = 2""")
+            old.execute("""INSERT INTO delivery_attempts
+                        VALUES(2, 1, 2000, 2001, 'unknown', '9876543210', NULL, NULL)""")
             key = box.to_review()[0].key
             before = [tuple(row) for row in old.execute("SELECT * FROM deliveries ORDER BY id")]
         original = path.read_bytes()
@@ -354,7 +356,7 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(original, path.read_bytes())
         for _ in range(2):
             with open_database(path) as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 11)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
                 self.assertFalse(collection_enabled(db))
                 self.assertEqual(next_offset(db, BOT), 10)
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
