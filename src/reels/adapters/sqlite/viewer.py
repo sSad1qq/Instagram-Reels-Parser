@@ -9,7 +9,7 @@ from reels.adapters.artifacts import locate_file
 from reels.adapters.sqlite.collector import manifest
 from reels.application.collector import Artifact
 from reels.application.feedback import REASONS
-from reels.domain.statistics import instant
+from reels.domain.statistics import best_publication_time
 
 
 @dataclass
@@ -83,17 +83,16 @@ def catalog(db: sqlite3.Connection, folder: Path, owner: int | None) -> dict[str
         )
     }
     for row in db.execute(
-        """SELECT s.reel_code, s.caption, coalesce(d.post_time,s.published_at), a.username
+        """SELECT s.reel_code, s.caption, d.post_time, s.published_at, a.username
            FROM shows s LEFT JOIN detail_checks d ON d.show_id=s.id
            LEFT JOIN show_authors a ON a.show_id=s.id WHERE s.reel_code IS NOT NULL
            ORDER BY s.observed_at DESC, s.id DESC, a.author_index"""
     ):
         item = reels[row[0]]
         item.caption = item.caption or row[1]
-        if not item.published or (not instant(item.published) and instant(row[2])):
-            item.published = row[2] or item.published
-        if row[3] and row[3] not in item.authors:
-            item.authors.append(row[3])
+        item.published = best_publication_time((item.published, row[2], row[3]))
+        if row[4] and row[4] not in item.authors:
+            item.authors.append(row[4])
 
     # Последнее значение определяем для каждого счётчика отдельно.
     for row in db.execute(

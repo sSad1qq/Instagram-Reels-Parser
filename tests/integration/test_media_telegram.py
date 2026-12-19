@@ -134,6 +134,8 @@ class VideoTests(unittest.TestCase):
         self.capture(webm(audio=True))
         self.capture(webm(audio=False), audio=False, code="Next")
         self.capture(None, code="Last")
+        self.db.execute("UPDATE shows SET published_at='2025-12-30' WHERE id=2")
+        self.db.execute("UPDATE shows SET published_at='2025-12-31T12:00:00Z' WHERE id=3")
         for show_id in (1, 2, 3):
             self.feedback.request_review(show_id)
 
@@ -152,12 +154,15 @@ class VideoTests(unittest.TestCase):
             return body
 
         first = step(message(1, "/review reels"), 401, "sendVideo")
+        self.assertIn("Дата публикации неизвестна", first["caption"])
         yes = first["reply_markup"]["inline_keyboard"][1][0]["callback_data"]
         second = step(click(2, yes), 402, "sendVideo")
         self.assertIn("Next", second["caption"])
+        self.assertIn("Опубликовано 30.12.2025\n", second["caption"])
         self.assertNotEqual(first["video"], second["video"])
         yes = second["reply_markup"]["inline_keyboard"][1][0]["callback_data"]
         last = step(click(3, yes, 402), 403, "sendMessage")
+        self.assertIn("Опубликовано 31.12.2025 12:00 UTC", last["text"])
         self.assertIn("Last", last["reply_markup"]["inline_keyboard"][0][0]["url"])
         self.assertNotIn("video", last)
         self.assertEqual(

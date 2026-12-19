@@ -23,7 +23,10 @@ class BrowserTests(unittest.TestCase):
         from reels.adapters.instagram.details import collect_details
         from reels.adapters.instagram.feed import capture, wait_card
         from reels.adapters.sqlite.database import open_database
+        from reels.adapters.sqlite.feedback import Feedback
+        from reels.adapters.sqlite.outbox import Outbox
         from reels.adapters.sqlite.storage import load_sample, save_sample
+        from reels.application.feedback import Request
 
         feed = (Path(__file__).parents[1] / "fixtures" / "feed.html").read_text()
         pages = {
@@ -57,6 +60,83 @@ class BrowserTests(unittest.TestCase):
                 save_sample(db, "offline", complete)
             with open_database(path) as db:
                 self.assertEqual(load_sample(db, "offline", 1), complete)
+                feedback = Feedback(db, 7)
+                feedback.request_review(1)
+                card = feedback.request(Request("reels"))
+                digest = Outbox(db, 8).enqueue(1, "Тест")
+                for text in (card.text, digest.text):
+                    self.assertIn("Опубликовано 02.01.2026 10:00 UTC", text)
+
+    def test_collection_saves_publication_day_without_inventing_a_time(self) -> None:
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from playwright.sync_api import sync_playwright
+
+        from reels.adapters.sqlite.database import open_database
+        from reels.adapters.sqlite.storage import history
+        from reels.runtime.collector import collect
+
+        feed = (Path(__file__).parents[1] / "fixtures" / "feed.html").read_text()
+        feed = feed.replace('<time datetime="2026-01-02">date</time>', "Reel")
+        feed += "<script>window.MediaRecorder = undefined;</script>"
+        post = """
+            <a href="/direct/inbox/">Mail</a><main>
+            <a href="/p/Ab11/?comment_id=1"><time datetime="2026-04-04">comment</time></a>
+            <a href="/p/Ab11/"><time datetime="2026-01-03">Jan 3</time></a></main>
+        """
+        profile = """
+            <a href="/direct/inbox/">Mail</a><main>
+            <a href="/reel/Ab11/"><span><svg aria-label="View Count Icon"
+                width="16" height="16"></svg>120K</span></a></main>
+        """
+        with (
+            TemporaryDirectory() as work,
+            sync_playwright() as pw,
+            pw.chromium.launch() as browser,
+            patch("builtins.print"),
+        ):
+            ctx = browser.new_context(offline=True)
+            ctx.route("**/reels/", lambda r: r.fulfill(content_type="text/html", body=feed))
+            ctx.route("**/p/Ab11/", lambda r: r.fulfill(content_type="text/html", body=post))
+            ctx.route("**/a.b/reels/", lambda r: r.fulfill(content_type="text/html", body=profile))
+            with patch("reels.adapters.instagram.collector.chromium", return_value=ctx):
+                collect(Path(work), 1)
+            with open_database(Path(work) / "reels.sqlite3") as db:
+                [sample] = history(db, "Ab11")
+            self.assertIsNone(sample.published_at)
+            self.assertEqual(sample.statistics.date_source, "post")
+            self.assertEqual(sample.statistics.published_at, "2026-01-03")
+            self.assertIsNotNone(sample.statistics.views)
+            self.assertIsNone(sample.statistics.views_per_hour)
+
+    def test_feed_date_requires_one_value_for_the_current_reel(self) -> None:
+        from reels.adapters.instagram.feed import read
+
+        page, _ = self._recording_page()
+        page.evaluate("""() => {
+            document.querySelector("article").insertAdjacentHTML("afterbegin", `
+                <a href="https://invalid.test/reel/Ab11/"><time datetime="2026-01-04">X</time></a>
+                <a href="/reel/Ab11/?comment_id=1"><time datetime="2026-01-05">X</time></a>
+                <a href="/p/ab11/"><time datetime="2026-01-06">X</time></a>
+                <a href="/p/Ab11/" style="opacity:0"><time datetime="2026-01-08">X</time></a>
+            `);
+        }""")
+        snap = read(page)
+        assert not isinstance(snap, str)
+        self.assertEqual(snap.card.published_at, "2026-01-02")
+        page.evaluate("""() => {
+            document.querySelector("article").insertAdjacentHTML("afterbegin",
+                '<a href="/p/Ab11/"><time datetime="2026-01-07">X</time></a>');
+        }""")
+        conflict = read(page)
+        assert not isinstance(conflict, str)
+        self.assertEqual(conflict.card.code, "Ab11")
+        self.assertIsNone(conflict.card.published_at)
+        page.evaluate("""document.querySelector('a[href="/reel/Ab11/"]').innerText = 'Reel'""")
+        post = read(page)
+        assert not isinstance(post, str)
+        self.assertEqual(post.card.published_at, "2026-01-07")
 
     def test_feed_in_offline_chromium(self) -> None:
         from playwright.sync_api import sync_playwright
@@ -438,6 +518,11 @@ class BrowserTests(unittest.TestCase):
             self.assertIsNone(missing.profile_views)
             self.assertIsNone(missing.post_time)
             self.assertEqual(clips, {})
+            for value in ("", "2026-02-31", "2026-02-01T10:00:00"):
+                pages["p/Ab_C/"] = f'<a href="/p/Ab_C/"><time datetime="{value}">x</time></a>'
+                invalid, _ = details.collect_details(page, row)
+                self.assertIsNone(invalid.post_time)
+                self.assertEqual(invalid.post_reason, "неизвестный формат даты публикации")
             pages["user.1/reels/"] = '<input type="password">'
             with self.assertRaises(BrowserStopped):
                 details.collect_details(page, row)

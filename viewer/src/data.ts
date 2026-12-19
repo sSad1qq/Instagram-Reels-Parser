@@ -88,16 +88,20 @@ export function number(value: number, short = false, rounded = false) {
 export function metric(m?: Metric, short = false) {
   return m ? number(m.value, short, m.rounded) : '—'
 }
+const dateOnly = /^\d{4}-\d{2}-\d{2}$/
+// ISO-день без времени иначе разбирается как полночь UTC и может сместиться на день.
+const localTime = (text: string) => Date.parse(dateOnly.test(text) ? text + 'T00:00:00' : text)
+
 export function date(text: string | null, time = false) {
   if (!text) return '—'
-  const d = new Date(text)
-  if (Number.isNaN(+d)) return text
+  const d = new Date(localTime(text))
+  if (Number.isNaN(+d)) return '—'
   return d
     .toLocaleString('ru-RU', {
       day: 'numeric',
       month: 'short',
       year: 'numeric',
-      ...(time ? { hour: '2-digit', minute: '2-digit' } : {}),
+      ...(time && !dateOnly.test(text) ? { hour: '2-digit', minute: '2-digit' } : {}),
     })
     .replace(' г.', '')
 }
@@ -167,7 +171,7 @@ export function selected(
   const value = (r: Reel) => {
     if (sort === 'author') return r.authors[0]?.toLowerCase()
     if (sort === 'published' || sort === 'collected') {
-      const t = Date.parse(r[sort] ?? '')
+      const t = localTime(r[sort] ?? '')
       return Number.isNaN(t) ? undefined : t
     }
     return r.metrics[sort]?.value

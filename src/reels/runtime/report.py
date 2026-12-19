@@ -58,7 +58,7 @@ def _statistics(row: Sample) -> dict[str, object]:
         "views_source": stats.views_source,
         "views_at": stats.views_at,
         "views_missing": row.details.views_reason if row.details else None,
-        "published_at": instant(stats.published_at),
+        "published_at": instant(stats.published_at) or stats.published_at,
         "date_source": stats.date_source,
         "date_missing": row.details.post_reason if row.details else None,
         "percentages": stats.percentages,

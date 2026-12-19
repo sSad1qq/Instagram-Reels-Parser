@@ -14,7 +14,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from reels.adapters.instagram.browser import BrowserStopped
 from reels.adapters.instagram.fields import parse_metric, reel_code
 from reels.application.probe import Sample
-from reels.domain.statistics import Details, instant
+from reels.domain.statistics import Details, instant, publication_date
 
 _READ = files("reels.adapters.instagram").joinpath("details.js").read_text(encoding="utf-8")
 POST_SECONDS = 12
@@ -62,11 +62,11 @@ def _lookup(page: Page, code: str, author: str | None, end: float) -> _Result:
             data = _read(page, code, author)
             if "error" in data:
                 return _Result(data["error"], scrolls=count)
-            if value := data.get("value"):
+            if (value := data.get("value")) is not None:
                 if author and parse_metric(value) is None:
                     return _Result("неизвестный формат просмотров", scrolls=count)
-                if not author and not instant(value):
-                    return _Result("нет точного времени публикации")
+                if not author and not publication_date(value):
+                    return _Result("неизвестный формат даты публикации")
                 page.wait_for_timeout(300)
                 if _read(page, code, author) != data:
                     reason = "изменение во время сверки"

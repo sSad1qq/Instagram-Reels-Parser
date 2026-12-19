@@ -1,4 +1,14 @@
-"""Размер текста в сообщениях и всплывающих ответах Telegram."""
+"""Подписи и размер текста в сообщениях и всплывающих ответах Telegram."""
+
+from reels.domain.statistics import instant, publication_date
+
+
+def publication_line(raw: str | None) -> str:
+    if stamp := instant(raw):
+        return f"Опубликовано {stamp:%d.%m.%Y %H:%M} UTC"
+    if day := publication_date(raw):
+        return f"Опубликовано {day:%d.%m.%Y}"
+    return "Дата публикации неизвестна"
 
 
 def units(text: str) -> int:

@@ -708,6 +708,28 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(len(self.sends), 3)
         self.assertIn("Second", self.sends[-1]["text"])
 
+    def test_publication_date_in_manual_review_and_link_uses_only_this_reel(self) -> None:
+        show(self.db)
+        show(self.db, 2)
+        show(self.db, 3, CODE.lower())
+        self.db.executemany(
+            "UPDATE shows SET published_at=? WHERE id=?",
+            [("вчера", 1), ("2025-12-29", 2), ("2024-01-01", 3)],
+        )
+        self.db.execute(
+            """INSERT INTO detail_checks
+               (show_id, post_time, post_checked_at, pages, scrolls, elapsed_ms)
+               VALUES (1, '2025-12-29T02:05:00+03:00', '2026-01-01T12:05:00Z', 1, 0, 100)"""
+        )
+        self.feedback.request_review(2)
+        self.run_batch(message(1, "/review reels"), message(2, LINK))
+        self.assertEqual(len(self.sends), 2)
+        for answer in self.sends:
+            self.assertIn("Опубликовано 28.12.2025 23:05 UTC", answer["text"])
+            self.assertNotIn("01.01.2024", answer["text"])
+        self.run_batch(message(3, LINK.replace(CODE, "Unknown")))
+        self.assertIn("Дата публикации неизвестна", self.sends[-1]["text"])
+
     def test_manual_review_is_separate_from_delivery_and_has_no_send_side_effect(self) -> None:
         show(self.db)
         show(self.db, 2, "Other")
