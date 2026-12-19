@@ -44,6 +44,8 @@ def _media_commands(parser: argparse.ArgumentParser) -> None:
 
 
 def _preference_commands(parser: argparse.ArgumentParser) -> None:
+    from reels.domain.preferences import FOCUSES
+
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("demo", help="показать три решения на вымышленных признаках без сети")
     select = actions.add_parser("select", help="отобрать ролики для разметки или распознавания")
@@ -51,15 +53,16 @@ def _preference_commands(parser: argparse.ArgumentParser) -> None:
         "--explore", action="store_true", help="дать оценить один непривычный ролик на версию"
     )
     status = actions.add_parser("status", help="показать примеры и решения без личного текста")
+    feed = actions.add_parser("feed", help="решения при просмотре ленты и оценки владельца")
     scenes = actions.add_parser("scenes", help="добавить признаки сцен к сохранённым примерам")
     configure = actions.add_parser("configure", help="изменить ориентир и состав примеров")
-    configure.add_argument("--focus", choices=("examples", "interaction"))
+    configure.add_argument("--focus", choices=FOCUSES)
     toggle = configure.add_mutually_exclusive_group()
     toggle.add_argument("--exclude", type=_number, help="исключить пример по номеру")
     toggle.add_argument("--include", type=_number, help="вернуть пример по номеру")
-    for action in (select, status, scenes, configure):
+    for action in (select, status, scenes, configure, feed):
         action.add_argument("--trial", help="имя теста, обязательное при тестовой привязке")
-    for action in (select, status, scenes):
+    for action in (select, status, scenes, feed):
         action.add_argument("--limit", type=_number, default=50, help="размер партии, обычно 50")
 
 
@@ -199,6 +202,9 @@ def main() -> None:
     )
     collector.add_argument(
         "--feed-only", action="store_true", help="не открывать страницы статистики"
+    )
+    collector.add_argument(
+        "--adapt-feed", action="store_true", help="настраивать просмотр ленты по оценкам"
     )
     collector.add_argument("--resume", action="store_true", help="проверить источник после паузы")
     for action in (login, run, collector):
@@ -437,6 +443,7 @@ def main() -> None:
                 limits=Limits(args.queue_limit),
                 trial=args.trial,
                 resume=args.resume,
+                adapt_feed=args.adapt_feed,
             )
         elif args.command == "probe":
             probe(

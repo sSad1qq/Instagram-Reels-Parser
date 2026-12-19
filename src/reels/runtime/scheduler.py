@@ -149,9 +149,12 @@ def status(location: Location, config: Config) -> dict[str, object]:
                WHERE f.files_state IS NULL OR f.files_state != 'deleted'"""
         ).fetchone()[0]
         pending = next_session(db)
-        waiting = waiting_for_judge(db)
+        auto = lock_active(location.data / "auto-dialogues.lock")
+        waiting = waiting_for_judge(db, feed_owner=location.binding().owner if auto else None)
         return {
             "active": activity(location.data),
+            "adaptive_feed": lock_active(location.data / "adaptive-feed.lock"),
+            "auto_dialogues": auto,
             "configured": config.enabled(Permissions(True, True, True, True)),
             "timezone": config.timezone,
             "collect_at": config.collect_at,
@@ -179,7 +182,7 @@ def status(location: Location, config: Config) -> dict[str, object]:
             "waiting_for_judge": waiting,
             "candidates": db.execute("SELECT count(*) FROM judge_candidates").fetchone()[0],
             "calls_today": calls(db, today),
-            "daily_limit": config.daily_calls,
+            "daily_limit": min(config.daily_calls, 3) if auto else config.daily_calls,
             "judge_calls": dict(
                 db.execute("SELECT outcome,count(*) FROM judge_calls GROUP BY outcome")
             ),

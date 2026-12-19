@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from reels.adapters.media.scene import _mean, scene_vector
+from reels.adapters.media.scene import _mean, preview_vector, scene_vector
 from reels.application.media import SCENE_VECTOR_SIZE, pack_vector, unpack_vector
 
 
@@ -15,6 +15,21 @@ def line(axis: int) -> bytes:
 
 
 class SceneVectorTests(unittest.TestCase):
+    def test_preview_uses_one_image_and_does_not_change_the_six_frame_contract(self) -> None:
+        with (
+            patch("reels.adapters.media.scene.available", return_value=True),
+            patch("reels.adapters.media.scene.subprocess.run") as run,
+        ):
+            run.return_value.stdout = line(2)
+            vector = preview_vector(b"frame")
+            assert vector is not None
+            self.assertAlmostEqual(unpack_vector(vector)[2], 1.0, places=6)
+            self.assertEqual(run.call_args.kwargs["input"], b64encode(b"frame") + b"\n")
+            run.return_value.stdout = b"invalid"
+            self.assertIsNone(preview_vector(b"frame"))
+            with self.assertRaises(ValueError):
+                _mean(line(2))
+
     def test_six_valid_frames_give_a_unit_mean_independent_of_order(self) -> None:
         rows = [line(0), line(1)] * 3
         vector = _mean(b"\n".join(rows))

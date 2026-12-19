@@ -11,9 +11,11 @@ from pathlib import Path
 from reels.adapters.artifacts import verify_file
 from reels.adapters.sqlite.collector import manifest
 from reels.adapters.sqlite.database import transaction
+from reels.adapters.sqlite.feed import feed_state
 from reels.adapters.sqlite.feedback import Feedback
 from reels.adapters.sqlite.jobs import JobQueue
 from reels.adapters.sqlite.media import request_speech, save_scene
+from reels.application.collector import PreviewUnavailable
 from reels.application.media import (
     CAPTION_VECTOR_SIZE,
     FEATURE_VERSION,
@@ -23,7 +25,11 @@ from reels.application.media import (
     unpack_vector,
 )
 from reels.application.probe import FRAME_COUNT
+from reels.domain.feed import FeedPolicy
 from reels.domain.preferences import (
+    ENGLISH_FOCUS,
+    ENGLISH_RULE_VERSION,
+    FOCUSES,
     REVIEW_LIMIT,
     RULE_VERSION,
     Decision,
@@ -106,6 +112,17 @@ class Profile:
         return sum(example.positive for example in self.examples)
 
 
+def _rules(focus: str) -> str:
+    return ENGLISH_RULE_VERSION if focus == ENGLISH_FOCUS else RULE_VERSION
+
+
+def _focus(row: sqlite3.Row) -> str:
+    # Английский разговор — вариант правила взаимодействия в той же схеме БД.
+    if row["focus"] == "interaction" and row["rules"] == ENGLISH_RULE_VERSION:
+        return ENGLISH_FOCUS
+    return str(row["focus"])
+
+
 def _profile(db: sqlite3.Connection, owner: int, focus: str | None = None) -> Profile:
     rows = db.execute(
         """SELECT c.id, f.caption_vector, v.vector, a.event_id, a.content_signal, a.note"""
@@ -133,14 +150,14 @@ def _profile(db: sqlite3.Connection, owner: int, focus: str | None = None) -> Pr
         (owner,),
     ).fetchone()
     latest = db.execute(
-        """SELECT id, fingerprint, focus FROM preference_versions
+        """SELECT id, fingerprint, focus, rules FROM preference_versions
            WHERE recipient_id = ? ORDER BY id DESC LIMIT 1""",
         (owner,),
     ).fetchone()
     if focus is None:
-        focus = str(latest["focus"]) if latest else "examples"
+        focus = _focus(latest) if latest else "examples"
     encoded = json.dumps(
-        [RULE_VERSION, FEATURE_VERSION, SCENE_VERSION, focus, sources, scenes],
+        [_rules(focus), FEATURE_VERSION, SCENE_VERSION, focus, sources, scenes],
         separators=(",", ":"),
     )
     fingerprint = sha256(encoded.encode()).hexdigest()
@@ -154,7 +171,13 @@ def _save_version(db: sqlite3.Connection, owner: int, profile: Profile) -> int:
     version = db.execute(
         """INSERT INTO preference_versions(recipient_id, rules, features, fingerprint, focus)
            VALUES (?, ?, ?, ?, ?)""",
-        (owner, RULE_VERSION, FEATURE_VERSION, profile.fingerprint, profile.focus),
+        (
+            owner,
+            _rules(profile.focus),
+            FEATURE_VERSION,
+            profile.fingerprint,
+            "interaction" if profile.focus == ENGLISH_FOCUS else profile.focus,
+        ),
     ).lastrowid
     assert version
     db.executemany(
@@ -173,7 +196,7 @@ def configure(
     include: int | None = None,
 ) -> int:
     """Меняем правила получателя без правок оценок, заданий и отправок."""
-    if focus not in (None, "interaction", "examples") or (
+    if (focus is not None and focus not in FOCUSES) or (
         include is not None and exclude is not None
     ):
         raise ValueError("Неверные параметры отбора")
@@ -316,7 +339,10 @@ def select_batch(
         raise RuntimeError("Отбор требует отдельной транзакции")
     revision = db.execute("PRAGMA data_version").fetchone()[0]
     profile = _profile(db, owner)
-    if not profile.positives:
+    if not profile.positives and profile.focus == ENGLISH_FOCUS:
+        # При холодном старте обычный режим сразу создаёт карточки без проверки речи.
+        limit = 0
+    elif not profile.positives:
         limit = min(limit, REVIEW_LIMIT - _waiting(db, owner))
     candidates, invalid = _candidates(db, owner, profile.version, limit)
     decisions = [
@@ -373,6 +399,32 @@ def preferences_status(db: sqlite3.Connection, owner: int, limit: int) -> dict[s
 def current_version(db: sqlite3.Connection, owner: int) -> int | None:
     """Версия отбора с учётом исправлений, внесённых после последнего select."""
     return _profile(db, owner).version
+
+
+def load_policy(db: sqlite3.Connection, owner: int) -> FeedPolicy:
+    with transaction(db):
+        examples = english_examples(db, owner)
+        if examples is None:
+            raise PreviewUnavailable("Настройка ленты требует режима english-interaction")
+        # Версия указывает только на активное правило и владельца. Свежие голоса
+        # уже в examples. Готовность отбора для рассылки меняет только select.
+        rule_id = db.execute(
+            "SELECT max(id) FROM preference_versions WHERE recipient_id = ?", (owner,)
+        ).fetchone()[0]
+        skipped, cautious = feed_state(db, owner)
+        return FeedPolicy(rule_id, examples, skipped, cautious)
+
+
+def english_examples(db: sqlite3.Connection, owner: int) -> list[Example] | None:
+    """Используем активное правило и после новой оценки до пересчёта версии."""
+    row = db.execute(
+        """SELECT focus, rules FROM preference_versions WHERE recipient_id = ?
+           ORDER BY id DESC LIMIT 1""",
+        (owner,),
+    ).fetchone()
+    if not row or _focus(row) != ENGLISH_FOCUS:
+        return None
+    return _profile(db, owner).examples
 
 
 def candidate_guide(db: sqlite3.Connection, owner: int, version: int) -> InteractionGuide | None:

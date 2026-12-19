@@ -7,7 +7,7 @@ from reels.adapters.sqlite.database import transaction
 from reels.application.probe import Media, Sample
 from reels.application.storage import SaveResult, needs_supplement, validate_sample
 from reels.domain.observation import Metric, Observation
-from reels.domain.statistics import REACTIONS, Details
+from reels.domain.statistics import REACTIONS, Details, best_publication_time
 
 
 def _time(stamp: datetime | None) -> str | None:
@@ -168,6 +168,31 @@ def history(db: sqlite3.Connection, reel_code: str) -> list[Sample]:
         "SELECT * FROM shows WHERE reel_code = ? ORDER BY observed_at, id", (reel_code,)
     )
     return [_read(db, row) for row in rows]
+
+
+def latest_views(db: sqlite3.Connection, reel_code: str) -> Metric | None:
+    """У ручной карточки есть код Reel, у повторных показов могут быть новые замеры."""
+    row = db.execute(
+        """SELECT m.raw, m.value, m.rounded FROM shows s
+           JOIN measurements m ON m.show_id = s.id
+           WHERE s.reel_code = ? AND m.field = 'views'
+           ORDER BY m.measured_at DESC, s.id DESC LIMIT 1""",
+        (reel_code,),
+    ).fetchone()
+    if row is None:
+        return None
+    return Metric(raw=row["raw"], value=row["value"], rounded=bool(row["rounded"]))
+
+
+def publication_time(db: sqlite3.Connection, reel_code: str) -> str | None:
+    """Дата по коду Reel. Повторный показ без даты не затирает известную."""
+    rows = db.execute(
+        """SELECT d.post_time, s.published_at FROM shows s
+           LEFT JOIN detail_checks d ON d.show_id = s.id
+           WHERE s.reel_code = ? ORDER BY s.observed_at DESC, s.id DESC""",
+        (reel_code,),
+    )
+    return best_publication_time(value for row in rows for value in row)
 
 
 def authors(db: sqlite3.Connection, reel_code: str) -> list[str]:

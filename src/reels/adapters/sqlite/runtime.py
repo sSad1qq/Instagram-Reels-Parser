@@ -1,38 +1,16 @@
 """Журнал локального запуска, расписание и ограничения общих ресурсов."""
 
-import json
 import sqlite3
 from datetime import date, datetime, timedelta
 from uuid import uuid4
 
 from reels.adapters.sqlite.database import transaction
+from reels.adapters.sqlite.events import event as event
+from reels.adapters.sqlite.events import recent as recent
+from reels.adapters.sqlite.feed import unchecked_feed_shows
+from reels.adapters.sqlite.judge import WAITING_JUDGMENTS
 from reels.application.collector import Limits
 from reels.application.jobs import Lease
-
-
-def event(db: sqlite3.Connection, run: str, component: str, code: str, **counters: int) -> None:
-    """События с данными от внешних сервисов сюда не передаются."""
-    with transaction(db):
-        last = db.execute(
-            "SELECT run_id, event FROM runtime_events WHERE component=? ORDER BY id DESC LIMIT 1",
-            (component,),
-        ).fetchone()
-        if not counters and last and tuple(last) == (run, code):
-            return
-        db.execute(
-            "INSERT INTO runtime_events(run_id,component,event,counters) VALUES (?,?,?,?)",
-            (run, component, code, json.dumps(counters, ensure_ascii=False)),
-        )
-        db.execute("DELETE FROM runtime_events WHERE id <= last_insert_rowid() - 1000")
-
-
-def recent(db: sqlite3.Connection, limit: int = 20) -> list[dict[str, object]]:
-    rows = db.execute(
-        """SELECT datetime(created_at,'unixepoch') || 'Z' AS utc, run_id, component,
-                  event, counters FROM runtime_events ORDER BY id DESC LIMIT ?""",
-        (limit,),
-    )
-    return [{**dict(row), "counters": json.loads(row["counters"])} for row in rows]
 
 
 def schedule(
@@ -87,18 +65,21 @@ def next_session(db: sqlite3.Connection) -> tuple[str, str, int, int] | None:
     return row["slot"], row["session_id"], row["size"], row["progress"]
 
 
-def waiting_for_judge(db: sqlite3.Connection) -> int:
+def waiting_for_judge(db: sqlite3.Connection, *, feed_owner: int | None = None) -> int:
     # При выключенном judge задание ещё не создано, но кандидат уже занимает место.
-    row = db.execute(
-        """SELECT count(*) FROM judge_candidates c
-           WHERE NOT EXISTS (SELECT 1 FROM judgments r WHERE r.capture_id=c.capture_id
-                              AND r.version_id=c.version_id)
-             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.stage='judge'
+    eligible = unchecked_feed_shows(db, feed_owner) if feed_owner is not None else None
+    if eligible is not None and not eligible:
+        return 0
+    rows = db.execute(
+        f"""SELECT c.recipient_id, c.show_id FROM ({WAITING_JUDGMENTS}) c
+           WHERE NOT EXISTS (SELECT 1 FROM jobs j WHERE j.stage='judge'
                               AND j.reel_code=c.reel_code AND j.state IN ('pending','running')
                               AND json_extract(j.inputs,'$.preferences')
                                   = CAST(c.version_id AS TEXT))"""
-    ).fetchone()
-    return int(row[0])
+    )
+    return sum(
+        1 for owner, show in rows if eligible is None or (owner == feed_owner and show in eligible)
+    )
 
 
 def take_source_notice(db: sqlite3.Connection) -> str | None:

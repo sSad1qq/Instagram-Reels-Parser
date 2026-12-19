@@ -1,6 +1,7 @@
 """Локальный отбор. Привязка определяет получателя, связь с Telegram не нужна."""
 
 from reels.adapters.sqlite.database import open_database, read_database
+from reels.adapters.sqlite.feed import feed_status
 from reels.adapters.sqlite.jobs import JobQueue
 from reels.adapters.sqlite.preferences import (
     configure,
@@ -47,9 +48,11 @@ def preferences(
     path = data / "reels.sqlite3"
     if not path.is_file():
         raise ValueError("Не найдена база привязанного чата")
-    if action == "status":
+    if action in ("status", "feed"):
         with read_database(path) as db:
             db.execute("BEGIN")
+            if action == "feed":
+                return {"mode": "preferences-feed", **feed_status(db, settings.owner, limit)}
             return {"mode": "preferences-status", **preferences_status(db, settings.owner, limit)}
     if action not in ("select", "configure", "scenes"):
         raise ValueError("Неизвестная команда отбора")

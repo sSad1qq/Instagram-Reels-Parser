@@ -67,6 +67,29 @@ class StatisticsTests(unittest.TestCase):
             stats = calculate(self.feed, raw, replace(self.details, post_time=None))
             self.assertIsNone(stats.views_per_hour)
 
+    def test_calendar_day_survives_export_without_fabricated_hour_or_rate(self) -> None:
+        with TemporaryDirectory() as tmp:
+            report = Report.create(Path(tmp))
+            obs = replace(self.feed, session_id=report.folder.name)
+            details = replace(self.details, post_time="2026-12-15")
+            sample = Sample(1, obs, None, details=details)
+            report.append(sample, [b"FRAME"] * FRAME_COUNT)
+            report.verdicts[1] = "correct"
+            report.purge()
+            saved = json.loads((report.folder / "statistics.json").read_text())["rows"][0]
+            self.assertEqual(saved["published_at"], "2026-12-15")
+            self.assertEqual(saved["date_source"], "post")
+            self.assertIsNone(saved["views_per_hour"])
+
+    def test_only_confirmed_dates_count_in_statistics(self) -> None:
+        for raw in ("вчера", "2026-02-29", "2026-01-01T10:00:00", "0001-01-01T00:00:00+01:00"):
+            sample = Sample(1, self.feed, None, published_at=raw)
+            self.assertIsNone(sample.statistics.published_at)
+            self.assertEqual(summary([sample], {}, None)["publication_dates"], 0)
+        stamp = "2026-12-15T20:30:00Z"
+        result = calculate(self.feed, stamp, replace(self.details, post_time="2026-12-15"))
+        self.assertEqual((result.published_at, result.date_source), (stamp, "feed"))
+
     def test_session_and_sanitized_summary(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

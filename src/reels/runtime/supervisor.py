@@ -39,14 +39,23 @@ def _wait(seconds: int) -> None:
 def worker_loop(
     name: str, loc: Location, permissions: Permissions, run: str, *, once: bool = False
 ) -> str:
-    worker = Worker(name, loc, run)
+    worker = Worker(
+        name, loc, run, adapt_feed=permissions.adapt_feed, auto_dialogues=permissions.auto_dialogues
+    )
     with ExitStack() as stack:
         stack.enter_context(process_lock(loc.data / f"runtime-{name}.lock", Busy()))
         # Опрос и отправка несовместимы со сменой привязки и вторым таким же процессом.
         if name in ("bot", "sender"):
             stack.enter_context(process_lock(loc.root / f"{name}.lock", Busy()))
         db = stack.enter_context(open_database(loc.database))
-        event(db, run, name, "started")
+        if name == "collector" and permissions.adapt_feed:
+            stack.enter_context(process_lock(loc.data / "adaptive-feed.lock", Busy()))
+            event(db, run, name, "started", adapt_feed=1)
+        elif name == "sender" and permissions.auto_dialogues:
+            stack.enter_context(process_lock(loc.data / "auto-dialogues.lock", Busy()))
+            event(db, run, name, "started", auto_dialogues=1)
+        else:
+            event(db, run, name, "started")
         try:
             while _parent_running():
                 config = Config.load(loc.config)

@@ -17,6 +17,18 @@ from reels.application.jobs import Job, JobSpec, Lease
 from reels.application.judge import ANALYSIS_VERSION, Candidate, Verdict
 from reels.application.media import SPEECH_VERSION, InvalidCapture, Segment, Transcript, speech_spec
 from reels.application.probe import FRAME_COUNT
+from reels.domain.preferences import ENGLISH_RULE_VERSION
+
+# При нехватке речи этап завершается локально, без вымышленного ответа Codex.
+WAITING_JUDGMENTS = """
+    SELECT a.* FROM judge_candidates a
+    WHERE NOT EXISTS (SELECT 1 FROM judgments r WHERE r.capture_id = a.capture_id
+                      AND r.version_id = a.version_id)
+      AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.stage='judge' AND j.state='done'
+                      AND j.reel_code=a.reel_code AND j.result_id='insufficient_speech'
+                      AND json_extract(j.inputs,'$.preferences')=CAST(a.version_id AS TEXT)
+                      AND json_extract(j.inputs,'$.speech')=CAST(a.speech_job_id AS TEXT))
+"""
 
 
 class Stale(Exception):
@@ -125,8 +137,10 @@ def load_candidate(
 ) -> tuple[JobSpec, Candidate]:
     """Восстанавливаем тот же пакет по реестру даже после плановой очистки файлов."""
     row = db.execute(
-        """SELECT a.*, t.status, t.segments, s.caption, s.source_url, j.inputs, j.input_hash
+        """SELECT a.*, t.status, t.segments, s.caption, s.source_url, j.inputs, j.input_hash,
+                  v.rules
            FROM evaluation_inputs a JOIN shows s ON s.id = a.show_id AND s.reel_code = a.reel_code
+           JOIN preference_versions v ON v.id = a.version_id
            JOIN transcripts t ON t.job_id = a.speech_job_id
            JOIN jobs j ON j.id = t.job_id
            WHERE a.recipient_id = ? AND a.version_id = ? AND a.show_id = ?
@@ -162,6 +176,7 @@ def load_candidate(
         [dict(m) for m in metrics],
         examples,
         candidate_guide(db, owner, version),
+        english_only=row["rules"] == ENGLISH_RULE_VERSION,
     )
     return candidate.spec(key, version, row["speech_job_id"], model), candidate
 
@@ -204,7 +219,7 @@ def save_verdict(
     version = int(inputs["preferences"])
     # Перечитываем примеры после внешнего вызова, не удерживая блокировку записи.
     revision = db.execute("PRAGMA data_version").fetchone()[0]
-    spec, _ = load_candidate(db, owner, version, show, inputs["model"])
+    spec, candidate = load_candidate(db, owner, version, show, inputs["model"])
     if spec != lease.spec or verdict.reel_code != spec.reel_code:
         raise Stale
     result = asdict(verdict)
@@ -230,7 +245,8 @@ def save_verdict(
                 result.get("adult_flirt"),
             ),
         )
-        if verdict.decision == "на проверку":
+        # В строгом режиме спорный результат остаётся в истории judge.
+        if verdict.decision == "на проверку" and not candidate.english_only:
             Feedback(db, owner).request_review(show)
         record_call(queue, lease, "accepted", elapsed_ms)
         queue.resume("judge")
@@ -242,7 +258,9 @@ def judge_status(db: sqlite3.Connection, owner: int, limit: int) -> dict[str, ob
         """SELECT c.show_id AS show, f.files_state AS files, s.state AS speech,
                   t.status AS audio, json_extract(j.inputs,'$.model') AS model,
                   j.id AS job, j.state, j.attempts, j.reason AS error, r.decision,
-                  (a.capture_id IS NOT NULL) AS eligible
+                  CASE WHEN j.result_id='insufficient_speech' THEN j.result_id END AS local_skip,
+                  (a.capture_id IS NOT NULL
+                   AND j.result_id IS NOT 'insufficient_speech') AS eligible
            FROM preference_decisions p JOIN captures c ON c.id = p.capture_id
            JOIN media_features f ON f.capture_id = c.id
            JOIN jobs s ON s.id = p.speech_job_id

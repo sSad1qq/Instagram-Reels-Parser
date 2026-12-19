@@ -7,6 +7,8 @@ from typing import Literal
 
 from reels.adapters.instagram.fields import reel_code, reel_url
 from reels.adapters.sqlite.database import transaction
+from reels.adapters.sqlite.feed import next_feed_show
+from reels.adapters.sqlite.storage import latest_views, publication_time
 from reels.application.feedback import (
     EXAMPLE_HINT,
     RATINGS,
@@ -19,7 +21,7 @@ from reels.application.feedback import (
     Request,
     description,
 )
-from reels.application.text import shorten, units
+from reels.application.text import publication_line, shorten, units, views_line
 
 
 def _card(row: sqlite3.Row, key: str, *, in_review: bool = False) -> Card:
@@ -46,7 +48,7 @@ class Feedback:
             (self.owner, code, origin, note),
         )
 
-    def request_review(self, show_id: int) -> None:
+    def request_review(self, show_id: int) -> str:
         """Вход для ручного отбора и будущих решений «на проверку»."""
         with transaction(self.db):
             row = self.db.execute(
@@ -56,6 +58,7 @@ class Feedback:
             if not row or reel_code(row["source_url"]) != row["reel_code"]:
                 raise ValueError("Для проверки нужен подтверждённый показ Reel")
             self.add(row["reel_code"], "review")
+            return str(row["reel_code"])
 
     def current(self, code: str) -> sqlite3.Row | None:
         row: sqlite3.Row | None = self.db.execute(
@@ -163,7 +166,17 @@ class Feedback:
             return Answer(f"{EXAMPLE_HINT}\n{REVIEW_HINT}\nИстория — /review history НОМЕР")
         if request.action == "history":
             return self._history(request.item_id, request.cursor)
-        if request.action == "example":
+        if request.action == "feed":
+            with transaction(self.db):
+                show = next_feed_show(self.db, self.owner)
+                if show is None:
+                    return Answer(
+                        "Новых записей из ленты пока нет. Очередь оценок — /review reels."
+                    )
+                row = self.current(self.request_review(show))
+                assert row
+                lines = ["Из ленты Instagram"]
+        elif request.action == "example":
             self.add(request.code, "example", request.note)
             row = self.current(request.code)
             assert row
@@ -178,10 +191,15 @@ class Feedback:
                 return Answer("Нет роликов для проверки. Можно прислать ссылку на Reel.")
             lines = ["Ручная оценка"]
         lines.append(f"Reel №{row['id']} · {row['reel_code']}")
+        if request.action in ("reels", "feed"):
+            lines.append(views_line(latest_views(self.db, row["reel_code"])))
+        lines.append(publication_line(publication_time(self.db, row["reel_code"])))
         if not row["has_capture"]:
             lines.append("Записи в базе пока нет. Для отбора пример ещё не используется.")
         if request.action == "reels":
             lines.append("После оценки пришлю следующий ролик, если он есть в очереди.")
+        elif request.action == "feed":
+            lines.append("Следующий ролик из ленты — /review feed")
         elif row["rating"]:
             lines.append("Для исправления выбери другую оценку.")
         else:

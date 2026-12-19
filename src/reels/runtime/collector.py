@@ -1,6 +1,7 @@
 """Явный запуск ограниченной партии. Получение следующей карточки только при наличии места."""
 
 import json
+import sqlite3
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -12,10 +13,49 @@ from reels.adapters.instagram.browser import BrowserStopped
 from reels.adapters.instagram.collector import instagram
 from reels.adapters.sqlite.collector import CollectorStore
 from reels.adapters.sqlite.database import open_database
-from reels.application.collector import CLIP_SECONDS, Capture, CollectionPaused, Limits, ManualPause
+from reels.adapters.sqlite.preferences import english_examples, load_policy
+from reels.application.collector import (
+    CLIP_SECONDS,
+    AdaptivePreview,
+    Capture,
+    CollectionPaused,
+    Limits,
+    ManualPause,
+    Preview,
+    PreviewUnavailable,
+)
 from reels.application.probe import TARGET, Sample, summary
+from reels.domain.preferences import ENGLISH_RULE_VERSION
+from reels.runtime.config import Location
 from reels.runtime.locks import process_lock
 from reels.runtime.paths import trial_directory
+
+
+def feed_preview(
+    db: sqlite3.Connection, location: Location, *, adapt_feed: bool = False
+) -> Preview | AdaptivePreview | None:
+    # Без настроенного отбора сборщик по-прежнему работает без Telegram и media.
+    if (
+        not adapt_feed
+        and not db.execute(
+            """SELECT 1 FROM preference_versions v WHERE rules = ?
+           AND id = (SELECT max(id) FROM preference_versions
+                     WHERE recipient_id = v.recipient_id)""",
+            (ENGLISH_RULE_VERSION,),
+        ).fetchone()
+    ):
+        return None
+    owner = location.binding().owner
+    policy = load_policy(db, owner) if adapt_feed else None
+    examples = policy.examples if policy else english_examples(db, owner)
+    if examples is None:
+        return None
+    try:
+        from reels.adapters.media.preview import EnglishPreview
+    except ImportError as exc:
+        raise PreviewUnavailable("Для проверки английской речи нужны зависимости media") from exc
+    preview = EnglishPreview(examples)
+    return AdaptivePreview(policy, preview.vector, preview) if policy else preview
 
 
 @contextmanager
@@ -64,6 +104,8 @@ def _consume(
                 if capture.has_audio is not None and capture.recording_issues:
                     recovered += 1
             label = sample.reason or ("новое задание" if added else "повторный замер")
+            if capture.feed:
+                label += f" ({capture.feed.action}, {capture.feed.elapsed_ms} мс)"
             print(f"{index}/{count} — {label}", flush=True)
             if resume and index == 1 and not sample.observation and store.paused():
                 raise CollectionPaused("Контрольный показ не подтверждён. Источник на паузе")
@@ -107,7 +149,10 @@ def collect(
     limits: Limits | None = None,
     trial: str | None = None,
     resume: bool = False,
+    adapt_feed: bool = False,
 ) -> None:
+    if adapt_feed and code is not None:
+        raise ValueError("--adapt-feed применяется только к ленте, без --link")
     if not 1 <= count <= TARGET or (code is not None and count != 1):
         raise ValueError("Для ссылки нужен один показ, для ленты — от 1 до 50")
     if not 2 <= seconds <= 90:
@@ -125,6 +170,9 @@ def collect(
                 extended=extended,
                 seconds=seconds,
                 known=store.known,
+                preview=feed_preview(db, Location(root, trial), adapt_feed=adapt_feed)
+                if code is None
+                else None,
             )
             with closing(source):
                 _consume(store, session, source, count, resume)

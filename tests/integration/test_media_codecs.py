@@ -171,6 +171,62 @@ class CodecTests(unittest.TestCase):
             with self.assertRaises(InvalidCapture):
                 check(path)
 
+    @unittest.skipUnless(find_spec("playwright"), "Установите extra probe")
+    def test_english_feed_stops_before_browser_if_model_cannot_start(self) -> None:
+        from reels.adapters.sqlite.preferences import configure
+        from reels.application.collector import PreviewUnavailable
+        from reels.application.media import ModelUnavailable
+        from reels.runtime.bot import Settings
+        from reels.runtime.collector import collect
+
+        Settings("fake", 7, None).save(self.root / "telegram.json")
+        with open_database(self.root / "reels.sqlite3") as db:
+            configure(db, 7, focus="english-interaction")
+        with (
+            patch("reels.adapters.media.preview.load_model") as load,
+            patch("reels.runtime.collector.instagram") as source,
+        ):
+            load.side_effect = ModelUnavailable
+            with self.assertRaises(ModelUnavailable):
+                collect(self.root, 1)
+            load.side_effect = RuntimeError("ошибка чтения весов")
+            with self.assertRaises(PreviewUnavailable):
+                collect(self.root, 1)
+            source.assert_not_called()
+        with read_database(self.root / "reels.sqlite3") as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM shows").fetchone())
+
+    def test_english_preview_requires_recognizable_words_and_uses_memory(self) -> None:
+        import numpy as np
+
+        from reels.adapters.media.preview import EnglishPreview
+        from reels.application.collector import CollectionPaused
+
+        with patch("reels.adapters.media.preview.load_model") as load:
+            preview = EnglishPreview([])
+        self.assertTrue(preview.scene(b""))
+        self.assertEqual(preview.speech(webm(audio=False)), "unclear")
+        self.assertEqual(preview.speech(webm(audio=True)), "unclear")
+        model = load.return_value
+        model.transcribe.assert_not_called()
+        with patch("reels.adapters.media.preview.decode_audio") as decode:
+            decode.return_value = (0, np.ones(16000))
+            for language, confidence, text, expected in (
+                ("es", 0.94, "How are you?", "other"),
+                ("fr", 0.33, "How are you?", "unclear"),
+                ("en", 0.99, "Thank you.", "unclear"),
+                ("en", 0.88, "Where did you go?", "english"),
+            ):
+                model.transcribe.return_value = (
+                    iter([SimpleNamespace(text=text)]),
+                    SimpleNamespace(language=language, language_probability=confidence),
+                )
+                self.assertEqual(preview.speech(b"audio"), expected)
+                self.assertIsInstance(decode.call_args.args[0], BytesIO)
+            model.transcribe.side_effect = RuntimeError("сбой модели")
+            with self.assertRaises(CollectionPaused):
+                preview.speech(b"data")
+
     def test_local_time_offset_silence_no_speech_and_late_error(self) -> None:
         import numpy as np
 

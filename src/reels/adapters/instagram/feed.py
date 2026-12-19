@@ -34,18 +34,21 @@ def read(page: Page) -> Snapshot | str:
     # Текущий адрес дополняет видимые ссылки, но не разрешает конфликт между ними.
     links = [url for url in [*data["canonical"], data["path"]] if reel_code(url)]
     codes = {reel_code(url) for url in links}
+    code = reel_code(links[0]) if len(codes) == 1 else None
+    dates = {stamp for key, stamp in data["dates"] if key == code}
     card = Card(
         element=data["element"],
-        code=reel_code(links[0]) if len(codes) == 1 else None,
-        url=links[0] if len(codes) == 1 else "",
+        code=code,
+        url=links[0] if code else "",
         conflict=len(codes) > 1,
         authors=tuple(data["authors"]),
         caption=data["caption"],
-        published_at=data["published"],
+        published_at=dates.pop() if len(dates) == 1 else None,
         likes=parse_metric(data["likes"]),
         comments=parse_metric(data["comments"]),
         reposts=parse_metric(data["reposts"]),
         shares=parse_metric(data["shares"]),
+        ai_label=data.get("aiLabel"),
         views=parse_metric(data["views"]),
     )
     return Snapshot(card, data)
@@ -189,6 +192,9 @@ def capture_frames(
 
 def next_card(page: Page, previous: Card) -> Snapshot:
     current = read(page)
+    if current == "Не удалось выделить один плеер":
+        # Прокрутка уже могла начаться, дожидаемся следующего устойчивого плеера.
+        return wait_card(page, previous)
     if isinstance(current, str):
         raise BrowserStopped(current)
     # Не пролистываем второй раз, если за время захвата карточка уже сменилась.

@@ -23,6 +23,11 @@ def runtime_commands(parser: argparse.ArgumentParser) -> None:
     report = actions.add_parser("status", help="состояние процессов, очередь и последние события")
     timer = actions.add_parser("tick", allow_abbrev=False, help="выполнить один проход таймера")
     run = actions.add_parser("run", allow_abbrev=False, help="запустить в терминале до Ctrl+C")
+    run.add_argument(
+        "--auto-dialogues",
+        action="store_true",
+        help="проверять через Codex и присылать только новые диалоги из адаптивной ленты",
+    )
     worker = actions.add_parser("worker", allow_abbrev=False, help="запустить один процесс")
     worker.add_argument("name", choices=WORKERS)
     worker.add_argument("--once", action="store_true", help="выполнить один проход и выйти")
@@ -33,6 +38,9 @@ def runtime_commands(parser: argparse.ArgumentParser) -> None:
             "--apply-cleanup", action="store_true", help="разрешить удаление файлов"
         )
     for command in (run, worker):
+        command.add_argument(
+            "--adapt-feed", action="store_true", help="настраивать просмотр ленты по оценкам"
+        )
         command.add_argument("--collect", action="store_true", help="разрешить запуск Instagram")
         command.add_argument("--use-codex", action="store_true", help="разрешить вызовы модели")
         command.add_argument("--poll", action="store_true", help="разрешить опрос и ответы бота")
@@ -58,11 +66,24 @@ def _execute(args: argparse.Namespace) -> dict[str, object] | None:
         return status(loc, config)
     permissions = Permissions(
         collect=getattr(args, "collect", False),
+        adapt_feed=getattr(args, "adapt_feed", False),
+        auto_dialogues=getattr(args, "auto_dialogues", False),
         use_codex=getattr(args, "use_codex", False),
         poll=getattr(args, "poll", False),
         send=getattr(args, "send", False),
         apply_cleanup=getattr(args, "apply_cleanup", False),
     )
+    if permissions.auto_dialogues and not (
+        permissions.send
+        and permissions.use_codex
+        and permissions.collect
+        and permissions.adapt_feed
+    ):
+        raise ValueError("Для --auto-dialogues нужны --collect --adapt-feed --use-codex --send")
+    if permissions.adapt_feed and (
+        not permissions.collect or (args.action == "worker" and args.name != "collector")
+    ):
+        raise ValueError("--adapt-feed применяется только со сборщиком и --collect")
     if args.action == "tick":
         return tick(loc, config, permissions, uuid4().hex)
     signal.signal(signal.SIGTERM, _interrupt)
@@ -93,6 +114,7 @@ def runtime(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
                 parser.exit(1)
             if report.get("state") in (
                 "source_paused",
+                "preview_unavailable",
                 "manual_pause",
                 "storage_or_queue_limit",
                 "files_limit",

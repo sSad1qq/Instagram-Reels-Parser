@@ -3,11 +3,10 @@
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import UTC
 from typing import Literal
 
 from reels.application.probe import Sample
-from reels.domain.statistics import instant
+from reels.application.text import publication_line, views_line
 
 State = Literal["pending", "sending", "sent", "failed", "unknown"]
 Outcome = Literal["sent", "rate_limited", "rejected", "unknown", "interrupted"]
@@ -57,7 +56,9 @@ def _line(text: str, limit: int) -> str:
     return clean if len(clean) <= limit else clean[: limit - 1].rstrip() + "…"
 
 
-def card_text(sample: Sample, reason: str, trial: str | None) -> str:
+def card_text(
+    sample: Sample, reason: str, trial: str | None, *, published_at: str | None = None
+) -> str:
     obs = sample.observation
     if not obs:
         raise ValueError("Нужен подтверждённый показ")
@@ -68,11 +69,13 @@ def card_text(sample: Sample, reason: str, trial: str | None) -> str:
     authors = _line(", ".join(obs.authors), 120)
     lines = [f"Тест · {trial}"] if trial else []
     lines.append("🎬 Reel" + (f" · {authors}" if authors else ""))
+    # Начало сообщения сохраняется при сокращении длинной подписи к видео.
+    lines.append(views_line(stats.views))
+    lines.append(publication_line(published_at or stats.published_at))
     if caption := _line(sample.caption or "", 350):
         lines.extend(("", caption))
     metrics = []
     for label, metric in (
-        ("Просмотры", stats.views),
         ("Лайки", obs.likes),
         ("Комментарии", obs.comments),
         ("Репосты", obs.reposts),
@@ -81,8 +84,6 @@ def card_text(sample: Sample, reason: str, trial: str | None) -> str:
         if metric is not None:
             value = f"{metric.value:,}".replace(",", " ")
             metrics.append(f"{label} {'≈' if metric.rounded else '—'} {value}")
-    if published := instant(stats.published_at):
-        metrics.append(f"Опубликовано {published.astimezone(UTC):%d.%m.%Y %H:%M} UTC")
     if metrics:
         lines.extend(("", *metrics))
     lines.extend(("", "Почему выбран", why))
