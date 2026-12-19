@@ -1,8 +1,8 @@
 """Два отдельных процесса с разными подключениями к одной базе."""
 
+import sys
 import unittest
 from multiprocessing import get_context
-from multiprocessing.connection import Connection
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
@@ -12,6 +12,11 @@ from reels.adapters.sqlite.jobs import JobQueue
 from reels.adapters.synthetic import synthetic_observation
 from reels.application.jobs import JobSpec, Lease, LeaseLost
 from reels.application.probe import Sample
+
+if sys.platform == "win32":
+    from multiprocessing.connection import PipeConnection as Connection
+else:
+    from multiprocessing.connection import Connection
 
 
 def _worker(path: Path, start: Barrier, pipe: Connection) -> None:

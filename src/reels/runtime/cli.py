@@ -149,7 +149,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="reels", description="Проверка обработки показа Reels")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("demo", help="обработать один вымышленный показ без сети")
-    runtime_commands(commands.add_parser("runtime", help="процессы и расписание на Mac"))
+    setup = commands.add_parser(
+        "setup", help="открыть мастер первоначальной настройки на Mac и Windows", allow_abbrev=False
+    )
+    setup.add_argument(
+        "--check-installation",
+        action="store_true",
+        help="проверить окружение и совместимость данных без запуска мастера и входа в аккаунты",
+    )
+    runtime_commands(commands.add_parser("runtime", help="процессы и расписание на Mac и Windows"))
     recovery_commands(commands.add_parser("recovery", help="резервная копия и восстановление"))
     _media_commands(commands.add_parser("media", help="локальная обработка кадров и речи"))
     _preference_commands(commands.add_parser("preferences", help="отбор по оценкам владельца"))
@@ -162,6 +170,10 @@ def main() -> None:
     mark = forms.add_parser("review", help="предложить показ для оценки через /review reels")
     mark.add_argument("--show", type=_number, required=True, help="номер показа из sender list")
     mark.add_argument("--trial", help="имя теста, обязательное при тестовой привязке")
+    viewer = commands.add_parser("viewer", help="открыть локальный каталог Reels для чтения")
+    viewer.add_argument("--trial", help="имя теста вместо рабочей базы")
+    viewer.add_argument("--port", type=int, default=8765, help="локальный порт, обычно 8765")
+    viewer.add_argument("--recipient", type=_number, help="если в базе несколько получателей")
     storage = commands.add_parser("storage", help="локальное хранилище SQLite")
     actions = storage.add_subparsers(dest="action", required=True)
     init = actions.add_parser("init", help="создать или обновить базу в каталоге данных")
@@ -211,7 +223,7 @@ def main() -> None:
         action.add_argument(
             "--chrome",
             action="store_true",
-            help="использовать отдельный профиль Google Chrome на Mac",
+            help="использовать отдельный профиль Google Chrome на Mac и Windows",
         )
     for action in (run, collector):
         action.add_argument("--count", type=int, default=1, help=f"число показов от 1 до {TARGET}")
@@ -224,6 +236,30 @@ def main() -> None:
     check = commands.add_parser("review", help="сверить показы по кадрам без сети")
     check.add_argument("session", help="идентификатор из вывода probe")
     args = parser.parse_args()
+    if args.command == "setup":
+        if args.check_installation:
+            try:
+                from reels.runtime.setup_check import check_installation
+
+                check_installation()
+            except KeyboardInterrupt:
+                parser.exit(130, "Проверка установки отменена.\n")
+            except ImportError:
+                parser.exit(1, "Не найдены компоненты проверки. Повторите установку Reels.\n")
+            except ValueError as exc:
+                parser.exit(1, f"Проверка установки Reels не пройдена. {exc}\n")
+            print("Установка Reels проверена. Мастер готов к запуску.")
+            return
+
+        from reels.runtime.setup_web import serve as serve_setup
+
+        try:
+            serve_setup()
+        except KeyboardInterrupt:
+            parser.exit(130, "Мастер закрыт.\n")
+        except (ValueError, sqlite3.Error, OSError) as exc:
+            parser.exit(1, f"Не удалось открыть мастер — {exc}\n")
+        return
     if args.command == "recovery":
         recovery(args, parser)
         return
@@ -232,6 +268,16 @@ def main() -> None:
         return
     if args.command == "demo":
         _demo()
+        return
+    if args.command == "viewer":
+        try:
+            from reels.runtime.viewer import serve
+        except ImportError:
+            parser.exit(1, "Установите каталог через uv sync --locked --extra viewer\n")
+        try:
+            serve(args.trial, args.port, args.recipient)
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            parser.exit(1, f"Ошибка каталога — {exc}\n")
         return
     if args.command == "media":
         from reels.runtime.media import media

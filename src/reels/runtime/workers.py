@@ -14,7 +14,7 @@ from reels.adapters.sqlite.dialogues import next_dialogue
 from reels.adapters.sqlite.feed import unchecked_feed_shows
 from reels.adapters.sqlite.jobs import JobQueue
 from reels.adapters.sqlite.outbox import Outbox
-from reels.adapters.sqlite.preferences import current_version, select_batch
+from reels.adapters.sqlite.preferences import current_version, manual_batch, select_batch
 from reels.adapters.sqlite.runtime import (
     calls,
     event,
@@ -129,7 +129,9 @@ def _collect(
                 extended=True,
                 seconds=config.clip_seconds,
                 known=store.known,
-                preview=feed_preview(db, location, adapt_feed=adapt_feed),
+                preview=None
+                if config.manual_review
+                else feed_preview(db, location, adapt_feed=adapt_feed),
             )
             with closing(source):
 
@@ -170,6 +172,11 @@ def process_media(
     prepared = run_jobs(queue, folder, "media", 1, prepare=prepare)
     if prepared:
         event(queue.db, run, "media", "frames", **prepared)
+    if config.manual_review:
+        added = manual_batch(queue.db, owner)
+        if added:
+            event(queue.db, run, "media", "selection", review=added)
+        return "processed" if prepared or added else "idle"
     backlog = queue.db.execute(
         "SELECT count(*) FROM jobs WHERE state IN ('pending','running')"
     ).fetchone()[0]

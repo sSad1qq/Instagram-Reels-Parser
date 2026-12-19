@@ -6,6 +6,8 @@ from contextlib import closing, contextmanager
 from importlib.resources import files
 from pathlib import Path
 
+from reels.private import is_link, make_private
+
 _APPLICATION_ID = 0x5245454C  # REEL
 _MIGRATIONS = (
     "001_storage.sql",
@@ -117,8 +119,10 @@ def open_database(path: Path, *, recovery: bool = False) -> Iterator[sqlite3.Con
     try:
         path.touch(mode=0o600, exist_ok=False)
     except FileExistsError:
-        if path.is_symlink() or not path.is_file():
+        if is_link(path) or not path.is_file():
             raise ValueError("Для базы Reels нужен обычный файл без символической ссылки") from None
+    else:
+        make_private(path)
     with closing(sqlite3.connect(path, timeout=3.0, autocommit=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
@@ -129,9 +133,9 @@ def open_database(path: Path, *, recovery: bool = False) -> Iterator[sqlite3.Con
 
 
 @contextmanager
-def read_database(path: Path, *, allow_older: bool = False) -> Iterator[sqlite3.Connection]:
+def read_connection(path: Path, *, allow_older: bool = False) -> Iterator[sqlite3.Connection]:
     """Проверка не создаёт БД и не переводит старую схему на новую версию."""
-    if path.is_symlink() or not path.is_file():
+    if is_link(path) or not path.is_file():
         raise ValueError("Нужен существующий файл базы Reels")
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, autocommit=True)) as db:
         db.row_factory = sqlite3.Row
@@ -140,6 +144,13 @@ def read_database(path: Path, *, allow_older: bool = False) -> Iterator[sqlite3.
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version != SCHEMA_VERSION and not (allow_older and 1 <= version < SCHEMA_VERSION):
             raise ValueError("Для проверки нужна текущая версия базы")
+        yield db
+
+
+@contextmanager
+def read_database(path: Path, *, allow_older: bool = False) -> Iterator[sqlite3.Connection]:
+    """Полная проверка нужна при открытии каталога, но не для каждого кадра."""
+    with read_connection(path, allow_older=allow_older) as db:
         if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise ValueError("Нарушена целостность базы")
         if db.execute("PRAGMA foreign_key_check").fetchone():

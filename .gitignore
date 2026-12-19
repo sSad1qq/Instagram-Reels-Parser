@@ -1,4 +1,5 @@
 .venv/
+.venv-setup/
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -20,3 +21,11 @@ cookies*.json
 *.sqlite*
 *.db
 data/
+
+# Локальная сборка браузерного каталога
+viewer/node_modules/
+viewer/test-results/
+
+# Сборка установщика Windows
+/windows/bin/
+/windows/obj/

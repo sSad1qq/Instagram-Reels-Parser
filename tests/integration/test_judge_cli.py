@@ -8,6 +8,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from reels.adapters.codex.cli import Codex, _command, _failure, _run
@@ -15,6 +16,7 @@ from reels.application.collector import Artifact
 from reels.application.judge import MODEL, Candidate, ExecutionError, Paused
 from reels.application.media import Transcript
 from reels.domain.preferences import InteractionGuide
+from reels.private import is_private, private_mkdir
 
 
 class CodexTests(unittest.TestCase):
@@ -52,11 +54,35 @@ class CodexTests(unittest.TestCase):
         ):
             self.client.check_login()
 
+    @unittest.skipIf(os.name == "nt", "Проверка параметров sandbox-exec")
+    def test_linked_account_used_for_both_login_and_analysis_even_without_credentials(self) -> None:
+        (self.data / "codex.linked").touch(mode=0o600)
+        dedicated = self.data.with_name(self.data.name + "-codex")
+        private_mkdir(dedicated)
+        with (
+            patch.dict(os.environ, {"CODEX_HOME": str(self.home / "other")}),
+            patch("sys.platform", "darwin"),
+            patch.object(Path, "is_file", return_value=True),
+            patch("shutil.which", return_value="/bin/echo"),
+            patch("subprocess.Popen") as popen,
+        ):
+            process = popen.return_value.__enter__.return_value
+            process.returncode = 1
+            process.communicate.return_value = (b"", b"ERROR: not logged in")
+            with self.assertRaises(Paused):
+                Codex(self.data).check_login()
+            with self.assertRaises(Paused):
+                Codex(self.data).evaluate(self.candidate, (b"1", b"2"), MODEL)
+            self.assertEqual(popen.call_count, 2)
+            for call in popen.call_args_list:
+                self.assertEqual(call.kwargs["env"]["CODEX_HOME"], str(dedicated))
+                self.assertIn('cli_auth_credentials_store="file"', call.args[0])
+
     def test_focus_changes_both_schema_and_instructions_without_extra_notes(self) -> None:
         candidate = replace(self.candidate, guide=InteractionGuide(5, 3, 2, 1))
 
         def check(
-            root: Path, work: Path, args: list[str], prompt: bytes
+            root: Path, work: Path, args: list[str], prompt: bytes, *, home: Path | None = None
         ) -> tuple[int, bytes, bytes]:
             schema = json.loads((work / "schema.json").read_bytes())
             self.assertIn("interaction", schema["required"])
@@ -79,10 +105,10 @@ class CodexTests(unittest.TestCase):
         seen = []
 
         def check(
-            root: Path, work: Path, args: list[str], prompt: bytes
+            root: Path, work: Path, args: list[str], prompt: bytes, *, home: Path | None = None
         ) -> tuple[int, bytes, bytes]:
             seen.append(work)
-            self.assertEqual(work.stat().st_mode & 0o077, 0)
+            self.assertTrue(is_private(work, directory=True))
             self.assertFalse(work.is_relative_to(self.data))
             self.assertEqual(root, self.data)
             self.assertEqual({p.name for p in work.iterdir()}, {"schema.json", "1.jpg", "2.jpg"})
@@ -119,7 +145,7 @@ class CodexTests(unittest.TestCase):
         seen = []
 
         def fail(
-            root: Path, work: Path, args: list[str], prompt: bytes
+            root: Path, work: Path, args: list[str], prompt: bytes, *, home: Path | None = None
         ) -> tuple[int, bytes, bytes]:
             seen.append(work)
             (work / "result.json").write_bytes(b"untrusted")
@@ -185,9 +211,13 @@ class CodexTests(unittest.TestCase):
             self.assertEqual((code, out), (0, b"allowed"))
 
     def test_unsupported_sandbox_fails_closed(self) -> None:
-        with patch("sys.platform", "linux"), self.assertRaisesRegex(ValueError, "Mac"):
+        with (
+            patch("reels.adapters.codex.cli.sys", SimpleNamespace(platform="linux")),
+            self.assertRaisesRegex(ValueError, "Mac"),
+        ):
             self.client.check_login()
 
+    @unittest.skipIf(os.name == "nt", "В Windows используется Job Object")
     def test_timeout_kills_the_process_group(self) -> None:
         with (
             patch("reels.adapters.codex.cli._command", return_value=(["fake"], {})),

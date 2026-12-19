@@ -261,6 +261,26 @@ def _waiting(db: sqlite3.Connection, owner: int) -> int:
     )
 
 
+def manual_batch(db: sqlite3.Connection, owner: int) -> int:
+    """В ручном режиме после первого «Халяль» новые ролики тоже идут на проверку."""
+    with transaction(db):
+        limit = REVIEW_LIMIT - _waiting(db, owner)
+        if limit <= 0:
+            return 0
+        rows = db.execute(
+            "SELECT c.show_id "
+            + _PREPARED
+            + " WHERE f.files_state = 'ready' AND "
+            + _UNSEEN
+            + " ORDER BY c.show_id LIMIT ?",
+            (FEATURE_VERSION, SCENE_VERSION, owner, owner, limit),
+        ).fetchall()
+        feedback = Feedback(db, owner)
+        for row in rows:
+            feedback.request_review(row[0])
+        return len(rows)
+
+
 def _candidates(
     db: sqlite3.Connection, owner: int, version: int | None, limit: int
 ) -> tuple[list[tuple[str, int, Signature]], int]:

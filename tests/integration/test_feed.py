@@ -200,6 +200,27 @@ class FeedTests(PreferenceFixture):
         self.assertEqual(feed_status(self.db, self.owner, 2)["shows"], 2)
         self.assertIsNone(self.db.execute("SELECT 1 FROM deliveries").fetchone())
 
+    @unittest.skipUnless(find_spec("playwright"), "нужна зависимость probe")
+    def test_manual_review_ignores_previous_speech_filter(self) -> None:
+        from reels.runtime.workers import Worker
+
+        configure(self.db, self.owner, focus="english-interaction")
+        worker = Worker("collector", Location(self.home, "test"), "run")
+        config = Config(collect_at=("10:00",), manual_review=True)
+        self.db.execute(
+            "INSERT INTO runtime_schedule "
+            "VALUES('collector','test','2026-01-01','2026-01-01T10:00')"
+        )
+        self.db.execute("INSERT INTO runtime_sessions VALUES('2026-01-01T10:00','manual',1)")
+        with (
+            patch("reels.runtime.collector.feed_preview") as preview,
+            patch("reels.adapters.instagram.collector.instagram") as source,
+        ):
+            source.return_value = (Capture(Sample(i, None, "пропуск")) for i in [1])
+            self.assertEqual(worker.step(self.db, config, lambda: True), "completed")
+            self.assertIsNone(source.call_args.kwargs["preview"])
+            preview.assert_not_called()
+
     @unittest.skipUnless(find_spec("playwright") and find_spec("numpy"), "нужны probe и media")
     def test_worker_honors_pause_and_reads_policy_for_scheduled_batch(self) -> None:
         from reels.runtime.workers import Worker

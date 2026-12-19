@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from reels.adapters.sqlite.collector import verify_captures
 from reels.adapters.sqlite.database import read_database
 from reels.adapters.sqlite.recovery import archive_info, confirm, restore_state, snapshot, status
+from reels.private import is_link, make_private, private_mkdir
 from reels.runtime.config import WORKERS, Location
 from reels.runtime.locks import process_lock
 from reels.runtime.paths import data_root, trial_directory
@@ -25,7 +26,11 @@ _MANIFEST = "manifest.json"
 
 def _directory(value: Path) -> Path:
     path = value.expanduser()
-    if not path.is_absolute() or path.is_symlink():
+    if (
+        not path.is_absolute()
+        or is_link(path)
+        or (os.name == "nt" and any(is_link(p) for p in path.parents))
+    ):
         raise ValueError("Укажите абсолютный путь к каталогу без ссылки")
     path = path.resolve()
     if any((p / ".git").exists() for p in (path, *path.parents)):
@@ -43,10 +48,11 @@ def _new_directory(target: Path, *sources: Path) -> Iterator[Path]:
     # До проверки целиком работаем в закрытой папке на том же диске. При сбое
     # убираем только свой временный каталог, даже если цель успел создать другой запуск.
     with TemporaryDirectory(dir=path.parent, prefix=".reels-") as work:
+        make_private(Path(work), directory=True)
         staging = Path(work) / "data"
-        staging.mkdir(mode=0o700)
+        private_mkdir(staging)
         yield staging
-        if path.exists() or path.is_symlink():
+        if path.exists() or is_link(path):
             raise FileExistsError
         try:
             staging.rename(path)
@@ -57,7 +63,7 @@ def _new_directory(target: Path, *sources: Path) -> Iterator[Path]:
 
 
 def _digest(path: Path) -> str:
-    if path.is_symlink() or not path.is_file():
+    if is_link(path) or not path.is_file():
         raise ValueError("Нужен обычный файл копии")
     with path.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
@@ -65,7 +71,7 @@ def _digest(path: Path) -> str:
 
 def _copy(source: Path, dest: Path) -> None:
     with source.open("rb") as src, dest.open("xb") as out:
-        os.fchmod(out.fileno(), 0o600)
+        make_private(dest, fd=out.fileno())
         shutil.copyfileobj(src, out, length=1024 * 1024)
         out.flush()
         os.fsync(out.fileno())
@@ -73,11 +79,11 @@ def _copy(source: Path, dest: Path) -> None:
 
 def _media(db: sqlite3.Connection, source: Path, target: Path) -> None:
     """Никаких путей из JSON. Файлы определяет реестр проверенной SQLite."""
-    target.mkdir(mode=0o700)
+    private_mkdir(target)
 
     def save(src: Path) -> None:
         group = target / src.parent.name
-        group.mkdir(mode=0o700, exist_ok=True)
+        private_mkdir(group, exist_ok=True)
         _copy(src, group / src.name)
 
     verify_captures(db, source, on_file=save)
@@ -101,13 +107,14 @@ def backup(loc: Location, target: Path) -> dict[str, object]:
     with _offline(loc), _new_directory(target, loc.root) as dest:
         path = dest / _SNAPSHOT
         snapshot(source, path, loc.trial)
+        make_private(path)
         with read_database(path) as db:
             _media(db, loc.data / "artifacts", dest / "artifacts")
             info = archive_info(db, dest / "artifacts")
         info["sha256"] = _digest(path)
         # Незаконченную копию без manifest.json восстановить нельзя.
         with (dest / _MANIFEST).open("x", encoding="utf-8") as out:
-            os.fchmod(out.fileno(), 0o600)
+            make_private(dest / _MANIFEST, fd=out.fileno())
             json.dump(info, out, ensure_ascii=False, sort_keys=True, indent=2)
             out.flush()
             os.fsync(out.fileno())
@@ -125,12 +132,12 @@ def verify(source: Path) -> dict[str, object]:
     source = _directory(source)
     path = source / _SNAPSHOT
     meta = source / _MANIFEST
-    if meta.is_symlink() or not meta.is_file() or meta.stat().st_size > 1024 * 1024:
+    if is_link(meta) or not meta.is_file() or meta.stat().st_size > 1024 * 1024:
         raise ValueError("Нет корректного manifest.json")
     if any(p.name.startswith(_SNAPSHOT + "-") for p in source.iterdir()):
         raise ValueError("В копии обнаружен отдельный журнал SQLite")
     folder = source / "artifacts"
-    if folder.is_symlink() or not folder.is_dir():
+    if is_link(folder) or not folder.is_dir():
         raise ValueError("Повреждён каталог материалов")
     try:
         saved = json.loads(meta.read_bytes(), object_pairs_hook=_unique_pairs)

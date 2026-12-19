@@ -90,6 +90,19 @@ class RuntimeTests(PreferenceFixture):
         self.assertFalse(self.db.execute("SELECT * FROM digests").fetchall())
         self.assertIsNone(self.tick(WAKE)["session"])
 
+    def test_auto_dialogues_skip_digest_saved_by_wizard(self) -> None:
+        self.select()
+        permissions = Permissions(
+            collect=True, adapt_feed=True, use_codex=True, send=True, auto_dialogues=True
+        )
+        config = replace(CONFIG, delivery_enabled=True)
+        result = tick(self.loc, config, permissions, "auto", now=BEFORE + timedelta(hours=1))
+        self.assertEqual(result["digest"], "disabled")
+        self.assertIsNone(result["digest_slot"])
+        self.assertIsNotNone(result["session"])
+        self.assertIsNone(self.db.execute("SELECT 1 FROM digests").fetchone())
+        self.assertEqual(self.tick(BEFORE + timedelta(hours=1), config)["digest"], "saved")
+
     def test_sleep_restart_new_settings_and_empty_day(self) -> None:
         self.tick(BEFORE)
         self.assertEqual(self.tick(WAKE)["digest"], "waiting_preferences")

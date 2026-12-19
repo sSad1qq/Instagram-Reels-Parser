@@ -4,9 +4,9 @@ import json
 import os
 import secrets
 import sqlite3
-import stat
 import sys
 import warnings
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from getpass import GetPassWarning, getpass
 from pathlib import Path
@@ -32,6 +32,7 @@ from reels.adapters.telegram.feedback import keyboard, parse_choice
 from reels.application.control import Command, Status, judge_notice, reply, source_message
 from reels.application.feedback import Answer, Card, Request
 from reels.application.outbox import Review
+from reels.private import is_link, is_private, make_private
 from reels.runtime.cards import send_card_message, video_for_card
 from reels.runtime.locks import collector_active, lock_active, process_lock
 from reels.runtime.paths import data_root, trial_directory
@@ -43,23 +44,34 @@ class Settings:
     owner: int
     trial: str | None
 
-    def save(self, path: Path) -> None:
-        with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
-            temp = Path(out.name)
-            try:
+    def save(self, path: Path, *, exclusive: bool = False) -> None:
+        if is_link(path):
+            raise ValueError("Файл привязки Telegram не должен быть ссылкой")
+        temp: Path | None = None
+        try:
+            with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
+                temp = Path(out.name)
+                make_private(temp, fd=out.fileno())
                 json.dump(asdict(self), out)
                 out.flush()
                 os.fsync(out.fileno())
+            # На Windows для замены файла нужно предварительно закрыть дескриптор.
+            if exclusive:
+                # Мастер может только создать привязку, даже если файл появился во время входа.
+                path.hardlink_to(temp)
+            else:
                 temp.replace(path)
-            finally:
+        finally:
+            if temp is not None:
                 temp.unlink(missing_ok=True)
 
     @classmethod
     def load(cls, path: Path) -> "Settings":
         if not path.exists():
             raise ValueError("Сначала выполните reels bot setup")
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
+        if not is_private(path):
+            if os.name == "nt":
+                raise ValueError("Ограничьте доступ к telegram.json своей учётной записью Windows")
             raise ValueError("Нужен личный файл telegram.json с правами 600")
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -77,15 +89,26 @@ class Settings:
         raise ValueError("Повреждены настройки Telegram. Повторите reels bot setup")
 
 
-def _pair(db: sqlite3.Connection, api: Telegram, bot_id: int, username: str) -> int:
+def _pair(
+    db: sqlite3.Connection,
+    api: Telegram,
+    bot_id: int,
+    username: str,
+    *,
+    link: Callable[[str], None] | None = None,
+) -> int:
     key = secrets.token_urlsafe(18)
-    print(
-        f"Откройте эту ссылку в своём Telegram и нажмите «Запустить» в личном чате.\n"
-        f"https://t.me/{username}?start={key}\n"
-        f"Ссылка действует 5 минут. Никому её не пересылайте.\n"
-        f"Если ссылка не открылась, отправьте @{username} сообщение /start {key}",
-        flush=True,
-    )
+    url = f"https://t.me/{username}?start={key}"
+    if link is not None:
+        link(url)
+    else:
+        print(
+            f"Откройте эту ссылку в своём Telegram и нажмите «Запустить» в личном чате.\n"
+            f"{url}\n"
+            f"Ссылка действует 5 минут. Никому её не пересылайте.\n"
+            f"Если ссылка не открылась, отправьте @{username} сообщение /start {key}",
+            flush=True,
+        )
     deadline = monotonic() + 300
     while monotonic() < deadline:
         for event in api.updates(next_offset(db, bot_id), timeout=10):
@@ -96,6 +119,8 @@ def _pair(db: sqlite3.Connection, api: Telegram, bot_id: int, username: str) -> 
                 return event.sender
             # До привязки команды не исполняются, даже если их отправил будущий владелец.
             process_update(db, bot_id, event.number, None)
+    if link is not None:
+        raise ValueError("Срок ссылки истёк. Повторите привязку в мастере.")
     raise ValueError("Срок привязки истёк. Повторите reels bot setup")
 
 

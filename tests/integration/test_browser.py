@@ -69,10 +69,9 @@ class BrowserTests(unittest.TestCase):
                 feedback = Feedback(db, 7)
                 feedback.request_review(1)
                 card = feedback.request(Request("reels"))
-                self.assertIn("Просмотры ≈ 120 000", card.text)
                 digest = Outbox(db, 8).enqueue(1, "Тест")
-                self.assertIn("Просмотры ≈ 120 000", digest.text)
                 for text in (card.text, digest.text):
+                    self.assertIn("Просмотры ≈ 120 000", text)
                     self.assertIn("Опубликовано 02.01.2026 10:00 UTC", text)
 
     def test_collection_saves_publication_day_without_inventing_a_time(self) -> None:
@@ -264,6 +263,7 @@ class BrowserTests(unittest.TestCase):
             TemporaryDirectory() as tmp,
             patch("sys.platform", "darwin"),
             patch.object(Path, "is_file", return_value=True),
+            patch("os.access", return_value=True),
             patch("reels.adapters.instagram.browser.sync_playwright") as pw,
             patch("subprocess.run") as launch,
             patch("builtins.print"),
@@ -274,9 +274,44 @@ class BrowserTests(unittest.TestCase):
             pw.assert_not_called()
             launch.assert_called_once()
             args = launch.call_args.args[0]
+            self.assertEqual(
+                args[0], "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+            )
             self.assertIn(f"--user-data-dir={profile}", args)
             self.assertEqual(args[-1], LOGIN)
             self.assertFalse(any("remote-debugging" in arg for arg in args))
+
+    def test_mac_app_closes_only_its_login_process_on_exit(self) -> None:
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from reels.adapters.instagram import browser
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch("sys.platform", "darwin"),
+            patch.dict(os.environ, REELS_MAC_APP="1"),
+            patch.object(browser, "chrome_executable", return_value=browser._MAC_CHROME),
+            patch("subprocess.Popen") as launch,
+            patch("atexit.register", side_effect=lambda callback: callback) as register,
+            patch("atexit.unregister") as unregister,
+            patch("builtins.print"),
+        ):
+            profile = Path(tmp) / "chrome"
+            child = launch.return_value.__enter__.return_value
+
+            def close_app() -> int:
+                register.assert_called_once_with(child.terminate)
+                unregister.assert_not_called()
+                register.call_args.args[0]()
+                return -15
+
+            child.wait.side_effect = close_app
+            with self.assertRaises(browser.BrowserStopped):
+                browser.chrome_login(profile)
+            self.assertIn(f"--user-data-dir={profile}", launch.call_args.args[0])
+            child.terminate.assert_called_once_with()
+            unregister.assert_called_once_with(child.terminate)
 
     def test_native_chrome_preserves_mac_storage_settings(self) -> None:
         from tempfile import TemporaryDirectory
@@ -287,6 +322,8 @@ class BrowserTests(unittest.TestCase):
         with (
             TemporaryDirectory() as tmp,
             patch("sys.platform", "darwin"),
+            patch.object(Path, "is_file", return_value=True),
+            patch("os.access", return_value=True),
             patch("reels.adapters.instagram.browser.sync_playwright") as pw,
         ):
             launch = pw.return_value.__enter__.return_value.chromium.launch_persistent_context
@@ -300,6 +337,90 @@ class BrowserTests(unittest.TestCase):
             with chromium(Path(tmp) / "chromium"):
                 pass
             self.assertIsNone(launch.call_args.kwargs["ignore_default_args"])
+
+    def test_native_mac_fallback_keeps_sign_in_separate_and_reuses_the_right_profile(self) -> None:
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from reels.adapters.instagram import browser
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch("sys.platform", "darwin"),
+            patch.object(browser, "_MAC_CHROME", Path(tmp) / "Google Chrome") as chrome,
+            patch.object(browser, "sync_playwright") as pw,
+            patch("subprocess.run") as sign_in,
+            patch("builtins.print"),
+        ):
+            profile = Path(tmp) / "Личные данные" / "chrome"
+            profile.mkdir(parents=True)
+            original = profile / "Local State"
+            original.write_text("system")
+            executable = Path(tmp) / "Браузер проекта"
+            executable.touch(mode=0o700)
+            driver = pw.return_value
+            chromium = driver.__enter__.return_value.chromium
+            chromium.executable_path = str(executable)
+            launch = chromium.launch_persistent_context
+            sign_in.return_value.returncode = 0
+
+            def start_login(*args: object, **kwargs: object) -> object:
+                driver.__exit__.assert_called_once()
+                return sign_in.return_value
+
+            sign_in.side_effect = start_login
+            browser.chrome_login(profile)
+            launch.assert_not_called()
+            chromium.launch.assert_not_called()
+            args = sign_in.call_args.args[0]
+            self.assertEqual(args[0], str(executable))
+            self.assertIn(f"--user-data-dir={profile / 'playwright'}", args)
+            self.assertEqual(args[-1], browser.LOGIN)
+            self.assertFalse(any("remote-debugging" in arg for arg in args))
+            marker = profile / "playwright" / "Local State"
+            marker.write_text("bundled")
+            with browser.chromium(profile, chrome=True):
+                pass
+            self.assertEqual(launch.call_args.args[0], marker.parent)
+            self.assertIsNone(launch.call_args.kwargs["channel"])
+            self.assertEqual(launch.call_args.kwargs["executable_path"], executable)
+            self.assertEqual(
+                set(launch.call_args.kwargs["ignore_default_args"]),
+                {"--use-mock-keychain", "--password-store=basic"},
+            )
+            chrome.touch(mode=0o700)
+            with browser.chromium(profile, chrome=True):
+                pass
+            self.assertEqual(launch.call_args.args[0], profile)
+            self.assertEqual(launch.call_args.kwargs["channel"], "chrome")
+            self.assertIsNone(launch.call_args.kwargs["executable_path"])
+            self.assertEqual(original.read_text(), "system")
+            self.assertEqual(marker.read_text(), "bundled")
+
+    def test_native_mac_fallback_missing_binary_cannot_start_login_or_collection(self) -> None:
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from reels.adapters.instagram import browser
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch("sys.platform", "darwin"),
+            patch.object(browser, "_MAC_CHROME", Path(tmp) / "missing"),
+            patch.object(browser, "sync_playwright") as pw,
+            patch("subprocess.run") as sign_in,
+        ):
+            profile = Path(tmp) / "chrome"
+            chromium = pw.return_value.__enter__.return_value.chromium
+            chromium.executable_path = str(Path(tmp) / "missing-browser")
+            with self.assertRaisesRegex(browser.BrowserStopped, "установку"):
+                browser.chrome_login(profile)
+            with self.assertRaisesRegex(browser.BrowserStopped, "установку"):
+                with browser.chromium(profile, chrome=True):
+                    self.fail("Окно без установленного браузера не должно открыться")
+            self.assertFalse(profile.exists())
+            sign_in.assert_not_called()
+            chromium.launch_persistent_context.assert_not_called()
 
     def test_partial_review_can_resume_without_skipping_other_rows(self) -> None:
         from contextlib import nullcontext
