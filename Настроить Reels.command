@@ -2,18 +2,12 @@
 # Finder запускает этот файл из произвольной рабочей папки.
 set -eu
 umask 077
+exec </dev/null
 cd "${0:A:h}"
 
 setup_error() {
     print -ru2 -- "$1"
     exit 1
-}
-
-setup_confirm() {
-    local answer
-    print -r -- "$1 [да/Нет]"
-    read -r answer || return 1
-    [[ "$answer" = (д|Д|да|Да|ДА|y|Y|yes|Yes|YES) ]]
 }
 
 setup_args=(setup)
@@ -29,13 +23,6 @@ if [[ ! -f uv.lock || ! -f pyproject.toml || ! -d src/reels ]]; then
 fi
 if [[ -L .venv-setup ]]; then
     setup_error 'Папка .venv-setup оказалась ссылкой. Распакуйте проект в новую папку.'
-fi
-if [[ ! -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' ]]; then
-    print 'Установите Google Chrome в «Программы», затем снова откройте мастер.'
-    if setup_confirm 'Открыть официальный сайт Google Chrome?'; then
-        /usr/bin/open 'https://www.google.com/chrome/'
-    fi
-    exit 1
 fi
 
 # Закреплённые сборки из https://github.com/astral-sh/uv/releases/tag/0.13.7
@@ -77,18 +64,15 @@ for dir in "$cache" "${path[@]}"; do
 done
 
 if [[ -z "$uv_bin" ]]; then
-    print "Для установки Python и библиотек нужен uv $uv_version или новее."
-    if ! setup_confirm "Скачать uv $uv_version с GitHub (astral-sh/uv) в кэш этого пользователя?"; then
-        setup_error 'Загрузка отменена. Когда будете готовы, снова откройте мастер.'
-    fi
+    print "Загружаем uv $uv_version с GitHub для установки Python и проверяем контрольную сумму…"
     /bin/mkdir -p "$cache" || setup_error 'Не удалось создать папку для uv. Проверьте права.'
     (
         work=$(/usr/bin/mktemp -d "$cache/.download.XXXXXXXX") \
             || setup_error 'Не удалось создать временную папку для загрузки uv.'
         trap '/bin/rm -rf -- "$work"' EXIT
         cd "$work" || setup_error 'Не удалось открыть временную папку для загрузки uv.'
-        /usr/bin/curl -q -fSL --proto '=https' --proto-redir '=https' --retry 2 \
-            --connect-timeout 15 --max-time 180 -o uv.tar.gz \
+        /usr/bin/curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 2 \
+            --connect-timeout 15 --max-time 180 --max-filesize 33554432 -o uv.tar.gz \
             "https://github.com/astral-sh/uv/releases/download/$uv_version/$target.tar.gz" \
             || setup_error 'Не удалось скачать uv. Проверьте подключение и повторите запуск.'
         print -r -- "$digest  uv.tar.gz" | /usr/bin/shasum -a 256 -c - \
@@ -113,5 +97,11 @@ fi
     || setup_error 'Не удалось подготовить окружение. Проверьте доступ к сети и свободное место.'
 if [[ ! -f .venv-setup/bin/reels || ! -x .venv-setup/bin/reels ]]; then
     setup_error 'После установки не найден исполняемый файл Reels. Повторите установку в новой папке.'
+fi
+if [[ ! -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' ]]; then
+    print 'Google Chrome не найден. Готовим отдельный браузер для Reels…'
+    # Playwright использует свой кэш. Сохраняем сборки для других приложений и отката.
+    .venv-setup/bin/python -I -m playwright install --no-shell --no-remove chromium \
+        || setup_error 'Не удалось подготовить браузер. Проверьте подключение и повторите запуск.'
 fi
 exec .venv-setup/bin/reels "${setup_args[@]}"

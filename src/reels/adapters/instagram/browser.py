@@ -8,13 +8,15 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from playwright.sync_api import BrowserContext, Error, Page, sync_playwright
+from playwright.sync_api import BrowserContext, BrowserType, Error, Page, sync_playwright
 
 from reels.adapters.instagram.fields import HOSTS, reel_code
 from reels.private import private_mkdir
 
 FEED = "https://www.instagram.com/reels/"
 LOGIN = "https://www.instagram.com/accounts/login/"
+_MAC_CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+_MISSING_BROWSER = "Не найден браузер для Reels. Повторите установку или установите Google Chrome."
 
 
 class BrowserStopped(Exception):
@@ -23,6 +25,26 @@ class BrowserStopped(Exception):
 
 class ProfileBusy(BrowserStopped):
     """Chrome ещё держит блокировку отдельного профиля."""
+
+
+def _installed(executable: Path) -> bool:
+    return executable.is_file() and os.access(executable, os.X_OK)
+
+
+def _bundled_executable(browser: BrowserType) -> Path:
+    executable = Path(browser.executable_path)
+    if not _installed(executable):
+        raise BrowserStopped(_MISSING_BROWSER)
+    return executable
+
+
+def _profile(directory: Path, bundled: bool) -> Path:
+    private_mkdir(directory, parents=True, exist_ok=True)
+    if bundled:
+        # Не открываем пользовательские данные Google Chrome другой сборкой браузера.
+        directory = directory / "playwright"
+        private_mkdir(directory, exist_ok=True)
+    return directory
 
 
 def chrome_executable() -> Path:
@@ -35,9 +57,14 @@ def chrome_executable() -> Path:
                 if candidate.is_file():
                     return candidate
     elif sys.platform == "darwin":
-        candidate = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-        if candidate.is_file():
-            return candidate
+        if _installed(_MAC_CHROME):
+            return _MAC_CHROME
+        try:
+            # Драйвер нужен только для поиска бинарника. До ручного входа он завершится.
+            with sync_playwright() as pw:
+                return _bundled_executable(pw.chromium)
+        except (Error, OSError):
+            raise BrowserStopped(_MISSING_BROWSER) from None
     raise BrowserStopped("Установите Google Chrome и повторите проверку.")
 
 
@@ -52,15 +79,17 @@ def is_feed(url: str) -> bool:
 
 @contextmanager
 def chromium(profile: Path, *, chrome: bool = False) -> Iterator[BrowserContext]:
-    private_mkdir(profile, parents=True, exist_ok=True)
+    bundled = chrome and sys.platform == "darwin" and not _installed(_MAC_CHROME)
     executable = chrome_executable() if chrome and sys.platform == "win32" else None
     try:
         with sync_playwright() as pw:
+            if bundled:
+                executable = _bundled_executable(pw.chromium)
             context = pw.chromium.launch_persistent_context(
-                profile,
+                _profile(profile, bundled),
                 channel="chrome" if chrome and executable is None else None,
                 executable_path=executable,
-                # Для установленного Chrome оставляем штатное хранилище macOS,
+                # Для обоих вариантов входа оставляем штатное хранилище macOS,
                 # как при ручном запуске этого же отдельного профиля.
                 ignore_default_args=["--use-mock-keychain", "--password-store=basic"]
                 if chrome and sys.platform == "darwin"
@@ -78,6 +107,8 @@ def chromium(profile: Path, *, chrome: bool = False) -> Iterator[BrowserContext]
     except Error as exc:
         # В сообщениях Playwright могут оказаться параметры навигации и пути профиля.
         if "Executable doesn't exist" in str(exc):
+            if bundled:
+                raise BrowserStopped(_MISSING_BROWSER) from None
             raise BrowserStopped(
                 "Установите Chromium командой playwright install chromium"
             ) from None
@@ -100,7 +131,7 @@ def open_page(context: BrowserContext, url: str) -> Page:
 def chrome_login(profile: Path) -> None:
     """Владелец входит в отдельном экземпляре Chrome без управления Playwright."""
     executable = chrome_executable()
-    private_mkdir(profile, parents=True, exist_ok=True)
+    profile = _profile(profile, sys.platform == "darwin" and executable != _MAC_CHROME)
     close = (
         "закройте отдельное окно Chrome"
         if sys.platform == "win32"
