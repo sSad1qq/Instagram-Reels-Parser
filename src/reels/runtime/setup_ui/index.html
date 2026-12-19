@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Настройка Reels</title>
+  <link rel="stylesheet" href="/setup.css">
+  <script defer src="/setup.js"></script>
+</head>
+<body>
+<main>
+  <aside>
+    <div class="brand">
+      <svg viewBox="0 0 42 42" fill="none" aria-hidden="true">
+        <path d="M5 11Q4 6 10 5L27 3M5 24 6 34Q7 39 13 38L29 36" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+        <rect x="11" y="7" width="27" height="27" rx="8" fill="currentColor"/>
+        <path d="M21 15 30 20.5 21 26Z" fill="#133733" stroke="#133733" stroke-linejoin="round" stroke-width="2"/>
+      </svg>
+      Reels <span>для Mac</span>
+    </div>
+    <ol aria-label="Ход настройки">
+      <li>Instagram</li>
+      <li>Telegram</li>
+      <li>Codex</li>
+      <li>Расписание</li>
+      <li>Запуск</li>
+    </ol>
+    <svg class="art" viewBox="0 0 300 180" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
+      <g transform="translate(46 118) rotate(-26)">
+        <rect width="100" height="154" rx="17"/>
+        <path d="M0 24H100M25 0l14 24M56 0l14 24"/>
+      </g>
+      <g transform="translate(88 72) rotate(-7)" fill="#123933">
+        <rect width="100" height="154" rx="17"/>
+        <path d="M0 24H100M25 0l14 24M56 0l14 24"/>
+      </g>
+      <g transform="translate(148 30) rotate(13)" fill="#164740" stroke="#9de4c8">
+        <rect width="106" height="165" rx="18"/>
+        <path d="M0 27H106M24 0l15 27M57 0l15 27"/>
+        <path d="M42 70 75 91 42 112Z" fill="#9de4c8" stroke-linejoin="round" stroke-width="5"/>
+      </g>
+    </svg>
+  </aside>
+  <article>
+    <header>
+      <span id="counter">Подключение…</span>
+      <span class="local"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>На этом Mac</span>
+    </header>
+    <div id="busy" hidden role="status">Уже работает другой процесс Reels. Остановите его, затем <button class="link" id="reload">обновите страницу</button>. Мастер не отключает работающего бота.</div>
+    <div id="loading" class="loading"></div>
+    <div id="screens" hidden>
+      <section hidden>
+        <h1 tabindex="-1">Войдите в Instagram</h1>
+        <p>Парсер будет собирать ролики из вашей ленты Reels в отдельном профиле Google Chrome.</p>
+        <div class="steps">
+          <div><b>1</b><div><strong>Откройте окно входа</strong><p>Введите пароль и код подтверждения только на сайте Instagram.</p></div></div>
+          <div><b>2</b><div><strong>Дождитесь ленты и нажмите <kbd>⌘ Q</kbd></strong><p>Завершите именно тот Chrome, который открыл мастер. Затем он сам проверит доступ к ленте.</p></div></div>
+        </div>
+        <p class="note">Во время проверки ролики не записываются.</p>
+        <div class="actions">
+          <button id="login" class="primary">Открыть Instagram</button>
+          <button id="check" hidden>Проверить вход</button>
+          <button id="nextInstagram" class="primary" hidden>Далее</button>
+        </div>
+      </section>
+      <section hidden>
+        <h1 tabindex="-1">Подключите Telegram</h1>
+        <div id="newBot">
+          <p>Создайте отдельного бота. В чате с <a href="https://t.me/BotFather" target="_blank" rel="noreferrer">@BotFather</a> отправьте <code>/newbot</code>, выберите имя и скопируйте токен.</p>
+          <label for="token">Токен бота</label>
+          <input type="password" id="token" autocomplete="off" spellcheck="false" maxlength="160" placeholder="Вставьте токен от BotFather">
+          <p class="note">Токен сохранится на этом Mac после подтверждения чата. Никому не передавайте токен и ссылку для привязки.</p>
+        </div>
+        <p id="oldBot" hidden>На этом Mac уже есть привязанный чат. Проверим подключение к вашему боту. Повторно вводить токен не нужно.</p>
+        <div class="actions">
+          <button id="pair" class="primary">Привязать чат</button>
+          <button data-back>Назад</button>
+        </div>
+      </section>
+      <section hidden>
+        <h1 tabindex="-1">Ваш аккаунт Codex</h1>
+        <p>Codex сможет оценивать ролики по вашим примерам. В окне ChatGPT проверьте, что выбрали свой аккаунт. Его лимиты будут использоваться для оценки.</p>
+        <div id="supported">
+          <p class="box">У Reels свой профиль Codex на этом Mac. Вход в других приложениях останется прежним. Пароль и ключ API мастеру не нужны.</p>
+          <p id="cliHint" class="note"></p>
+          <p class="note">Для анализа мастер загрузит модель распознавания речи (около 484 МБ).</p>
+        </div>
+        <p id="noSpeech" hidden>В этой сборке доступен ручной просмотр в Telegram. Для автоматической оценки нужна версия с распознаванием речи.</p>
+        <div class="actions">
+          <button id="codex" class="primary">Войти через ChatGPT</button>
+          <button id="switch" hidden>Сменить аккаунт</button>
+          <button id="manual">Без Codex</button>
+          <button data-back>Назад</button>
+        </div>
+      </section>
+      <section hidden>
+        <h1 tabindex="-1">Когда собирать Reels?</h1>
+        <p>Выберите время ежедневных сеансов. Mac должен быть включён и не спать.</p>
+        <form id="schedule">
+          <div class="grid">
+            <div><label for="zone">Часовой пояс</label><select id="zone" required></select></div>
+            <div><label for="size">Позиций за сеанс</label><input id="size" type="number" min="1" max="50" required></div>
+          </div>
+          <label for="firstTime">Время сбора</label>
+          <div id="times"></div>
+          <div class="options">
+            <button type="button" class="link" id="addTime">+ Добавить время</button>
+            <button type="button" class="link" id="now">Указать текущее время</button>
+          </div>
+          <div id="ai">
+            <div class="grid">
+              <div><label for="calls">Вызовов Codex в день</label><input type="number" min="1" id="calls" required></div>
+              <div><label for="digest">Время подборки</label><input type="time" id="digest"></div>
+            </div>
+            <label class="choice"><input type="checkbox" id="delivery">Отправлять подборку в Telegram</label>
+          </div>
+          <p class="note" id="reviewNote">Ручной режим. Просматривайте ролики в Telegram по команде <code>/review reels</code>.</p>
+          <p id="overwrite" class="note" hidden>Прежний файл настроек сохранится рядом с новым. Мастер включит сбор в Chrome, обработку роликов и бота.</p>
+          <div class="actions">
+            <button class="primary" type="submit">Сохранить расписание</button>
+            <button type="button" data-back>Назад</button>
+          </div>
+        </form>
+      </section>
+      <section hidden>
+        <h1 tabindex="-1" id="finishTitle">Всё готово к запуску</h1>
+        <dl>
+          <div><dt>Ежедневно</dt><dd id="when"></dd></div>
+          <div><dt>За один сеанс</dt><dd id="amount"></dd></div>
+          <div><dt>Отбор</dt><dd id="mode"></dd></div>
+          <div id="digestRow"><dt>Подборка</dt><dd id="sendAt"></dd></div>
+        </dl>
+        <div id="before">
+          <p>После запуска откроется доступ к ленте Instagram и командам бота. Если время сбора уже наступило, Chrome может открыться сразу.</p>
+          <label id="shareLabel" class="choice"><input type="checkbox" id="share">Разрешаю передавать в OpenAI кадры, подписи, метрики, расшифровки и сведения о ближайших примерах с оценками и заметками.</label>
+          <label id="sendLabel" class="choice"><input type="checkbox" id="send">Разрешаю отправку всей готовой очереди в Telegram, включая ранее созданные карточки.</label>
+          <div class="actions">
+            <button id="start" class="primary">Запустить парсер</button>
+            <button id="edit">Изменить настройки</button>
+          </div>
+        </div>
+        <div id="live" hidden>
+          <p class="box" id="counts" aria-live="polite"></p>
+          <p>Напишите боту <code>/status</code>. Когда появятся ролики, отправьте <code>/review reels</code> и оцените первые примеры.</p>
+          <p class="note">Оставьте Терминал открытым. Вкладку можно закрыть. Чтобы остановить парсер, нажмите кнопку ниже или Ctrl+C в Терминале.</p>
+          <div class="actions"><button id="stop">Остановить парсер</button></div>
+        </div>
+      </section>
+    </div>
+    <div id="progress" hidden role="status">
+      <div class="loading"></div>
+      <p id="message"></p>
+      <a id="openBot" class="primary" target="_blank" rel="noreferrer" hidden>Открыть Telegram</a>
+    </div>
+    <div id="error" role="alert" hidden></div>
+  </article>
+</main>
+</body>
+</html>

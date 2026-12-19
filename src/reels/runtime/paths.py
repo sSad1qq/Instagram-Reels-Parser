@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 
-def data_root() -> Path:
+def data_root(*, create: bool = True) -> Path:
     base = Path.home() / (
         "Library/Application Support" if sys.platform == "darwin" else ".local/share"
     )
@@ -16,7 +16,8 @@ def data_root() -> Path:
     root = root.resolve()
     if any((p / ".git").exists() for p in (root, *root.parents)):
         raise ValueError("Выберите каталог REELS_HOME вне репозитория")
-    root.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if create:
+        root.mkdir(parents=True, mode=0o700, exist_ok=True)
     return root
 
 

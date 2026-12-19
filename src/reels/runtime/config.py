@@ -50,6 +50,7 @@ class Config:
     resume_percent: int = 80
     daily_calls: int = 0
     model: str = MODEL
+    manual_review: bool = False
 
     @property
     def zone(self) -> ZoneInfo:
@@ -94,6 +95,8 @@ class Config:
 
     def validate(self) -> None:
         _ = self.zone
+        if self.manual_review and (self.judging_enabled or self.digest_at or self.delivery_enabled):
+            raise ValueError("Для ручного просмотра выключите оценку, подборку и доставку")
         check_model(self.model)
         times = self.collect_at + ((self.digest_at,) if self.digest_at else ())
         for clock in times:

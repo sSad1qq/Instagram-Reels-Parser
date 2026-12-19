@@ -7,19 +7,28 @@ from reels.application.judge import ExecutionError, Paused
 from reels.runtime.locks import process_lock
 
 
-def _instagram(root: Path, chrome: bool) -> str:
-    from reels.adapters.instagram.browser import FEED, BrowserStopped, chromium, open_page
+def _instagram(root: Path, chrome: bool, *, login: bool = False) -> str:
+    from reels.adapters.instagram.browser import (
+        FEED,
+        BrowserStopped,
+        chrome_login,
+        chromium,
+        open_page,
+    )
     from reels.adapters.instagram.feed import wait_card
 
     profile = root / ("chrome" if chrome else "chromium")
-    if not profile.is_dir():
+    if not login and not profile.is_dir():
         return "no_profile"
     try:
-        with process_lock(root / "collector.lock"), chromium(profile, chrome=chrome) as context:
-            snap = wait_card(open_page(context, FEED))
-            if snap.card.code and snap.card.authors and snap.data["ready"]:
-                return "ok"
-            return "unconfirmed"
+        with process_lock(root / "collector.lock"):
+            if login:
+                chrome_login(profile)
+            with chromium(profile, chrome=chrome) as context:
+                snap = wait_card(open_page(context, FEED))
+                if snap.card.code and snap.card.authors and snap.data["ready"]:
+                    return "ok"
+                return "unconfirmed"
     except BrowserStopped as exc:
         return "login_required" if "вход" in str(exc).lower() else "unavailable"
     except ValueError:

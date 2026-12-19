@@ -10,6 +10,7 @@ digest_limit = 10
 # Для внешних действий и удаления файлов нужен также флаг при запуске.
 collection_enabled = false  # --collect
 media_enabled = false
+manual_review = false       # Очередь /review reels без распознавания речи и Codex
 judging_enabled = false     # --use-codex
 bot_enabled = false         # --poll
 delivery_enabled = false    # --send
