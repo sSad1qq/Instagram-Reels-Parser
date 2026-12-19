@@ -4,7 +4,6 @@ import json
 import os
 import secrets
 import sqlite3
-import stat
 import sys
 import warnings
 from collections.abc import Callable
@@ -32,6 +31,7 @@ from reels.adapters.telegram.feedback import keyboard, parse_choice
 from reels.application.control import Command, judge_notice, reply, source_message
 from reels.application.feedback import Answer, Card, Request
 from reels.application.outbox import Review
+from reels.private import is_link, is_private, make_private
 from reels.runtime.cards import send_card_message, video_for_card
 from reels.runtime.locks import collector_active, process_lock
 from reels.runtime.paths import data_root, trial_directory
@@ -44,26 +44,33 @@ class Settings:
     trial: str | None
 
     def save(self, path: Path, *, exclusive: bool = False) -> None:
-        with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
-            temp = Path(out.name)
-            try:
+        if is_link(path):
+            raise ValueError("Файл привязки Telegram не должен быть ссылкой")
+        temp: Path | None = None
+        try:
+            with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
+                temp = Path(out.name)
+                make_private(temp, fd=out.fileno())
                 json.dump(asdict(self), out)
                 out.flush()
                 os.fsync(out.fileno())
-                if exclusive:
-                    # Мастер может только создать привязку, даже если файл появился во время входа.
-                    path.hardlink_to(temp)
-                else:
-                    temp.replace(path)
-            finally:
+            # На Windows для замены файла нужно предварительно закрыть дескриптор.
+            if exclusive:
+                # Мастер может только создать привязку, даже если файл появился во время входа.
+                path.hardlink_to(temp)
+            else:
+                temp.replace(path)
+        finally:
+            if temp is not None:
                 temp.unlink(missing_ok=True)
 
     @classmethod
     def load(cls, path: Path) -> "Settings":
         if not path.exists():
             raise ValueError("Сначала выполните reels bot setup")
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
+        if not is_private(path):
+            if os.name == "nt":
+                raise ValueError("Ограничьте доступ к telegram.json своей учётной записью Windows")
             raise ValueError("Нужен личный файл telegram.json с правами 600")
         try:
             data = json.loads(path.read_text(encoding="utf-8"))

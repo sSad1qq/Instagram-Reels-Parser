@@ -147,14 +147,14 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("demo", help="обработать один вымышленный показ без сети")
     setup = commands.add_parser(
-        "setup", help="открыть мастер первоначальной настройки на Mac", allow_abbrev=False
+        "setup", help="открыть мастер первоначальной настройки на Mac и Windows", allow_abbrev=False
     )
     setup.add_argument(
         "--check-installation",
         action="store_true",
         help="проверить окружение и совместимость данных без запуска мастера и входа в аккаунты",
     )
-    runtime_commands(commands.add_parser("runtime", help="процессы и расписание на Mac"))
+    runtime_commands(commands.add_parser("runtime", help="процессы и расписание на Mac и Windows"))
     recovery_commands(commands.add_parser("recovery", help="резервная копия и восстановление"))
     _media_commands(commands.add_parser("media", help="локальная обработка кадров и речи"))
     _preference_commands(commands.add_parser("preferences", help="отбор по оценкам владельца"))
@@ -217,7 +217,7 @@ def main() -> None:
         action.add_argument(
             "--chrome",
             action="store_true",
-            help="использовать отдельный профиль Google Chrome на Mac",
+            help="использовать отдельный профиль Google Chrome на Mac и Windows",
         )
     for action in (run, collector):
         action.add_argument("--count", type=int, default=1, help=f"число показов от 1 до {TARGET}")

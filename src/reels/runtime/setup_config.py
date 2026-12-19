@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from reels.adapters.sqlite.database import open_database, read_database, require_active
+from reels.private import is_link, is_private, make_private
 from reels.runtime.bot import Settings
 from reels.runtime.config import Config, Location
 from reels.runtime.locks import process_lock
@@ -30,7 +31,7 @@ _ENABLED = ("collection_enabled", "media_enabled", "bot_enabled", "chrome")
 
 def _trial(root: Path) -> str | None:
     binding = root / "telegram.json"
-    if binding.is_symlink():
+    if is_link(binding):
         raise ValueError("Для telegram.json нужен обычный файл без ссылки")
     return Settings.load(binding).trial if binding.exists() else None
 
@@ -47,7 +48,7 @@ def check_database(loc: Location) -> None:
     if _trial(loc.root) != loc.trial:
         raise ValueError("Привязка Telegram изменилась. Откройте мастер заново")
     database = loc.data / "reels.sqlite3"
-    if database.is_symlink() or database.exists():
+    if is_link(database) or database.exists():
         with read_database(database) as db:
             require_active(db)
     elif (loc.root / "telegram.json").exists():
@@ -56,7 +57,7 @@ def check_database(loc: Location) -> None:
 
 def load_config(loc: Location) -> Config:
     path = loc.config
-    if path.is_symlink():
+    if is_link(path):
         raise ValueError("Для runtime.toml нужен обычный файл без ссылки")
     if path.exists():
         return Config.load(path)
@@ -144,7 +145,7 @@ def _render(source: bytes, config: Config) -> bytes:
 
 def _write(path: Path, data: bytes) -> None:
     with path.open("xb") as out:
-        os.fchmod(out.fileno(), 0o600)
+        make_private(path, fd=out.fileno())
         out.write(data)
         out.flush()
         os.fsync(out.fileno())
@@ -164,6 +165,7 @@ def save_config(loc: Location, previous: Config, values: dict[str, object]) -> C
         template = files("reels.runtime").joinpath("runtime.toml")
         after = _render(template.read_bytes() if before is None else before, config)
         with TemporaryDirectory(dir=loc.data, prefix=".setup-") as work:
+            make_private(Path(work), directory=True)
             temp = Path(work) / path.name
             _write(temp, after)
             if Config.load(temp) != config:
@@ -179,14 +181,10 @@ def save_config(loc: Location, previous: Config, values: dict[str, object]) -> C
                     path.hardlink_to(temp)
                 except FileExistsError:
                     raise ValueError(changed) from None
-            elif after != before or path.lstat().st_mode & 0o777 != 0o600:
+            elif after != before or not is_private(path):
                 backup = Path(work) / f"runtime.toml.{uuid4().hex}.bak"
                 _write(backup, before)
-                if (
-                    Config.load(backup) != previous
-                    or path.is_symlink()
-                    or path.read_bytes() != before
-                ):
+                if Config.load(backup) != previous or is_link(path) or path.read_bytes() != before:
                     raise ValueError(changed)
                 backup.replace(loc.data / backup.name)
                 temp.replace(path)

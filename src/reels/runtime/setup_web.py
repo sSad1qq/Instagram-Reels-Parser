@@ -1,6 +1,7 @@
 """Личный локальный мастер. Браузер передаёт только параметры показанных действий."""
 
 import json
+import os
 import secrets
 import signal
 import sqlite3
@@ -24,7 +25,7 @@ from reels.runtime.config import Config, Location, Permissions
 from reels.runtime.locks import lock_active, process_lock
 from reels.runtime.scheduler import activity
 from reels.runtime.setup_config import check_database, load_config, save_config, wizard_location
-from reels.runtime.supervisor import _interrupt
+from reels.runtime.supervisor import WINDOWS_JOB, WindowsJob, _interrupt
 
 _ASSETS = {
     "/": ("index.html", "text/html"),
@@ -66,7 +67,9 @@ def _summary(loc: Location) -> dict[str, object]:
     return {"shows": shows, "waiting": waiting, "active": activity(loc.data), "events": recent}
 
 
-def _launch(loc: Location, config: Config) -> subprocess.Popen[bytes]:
+def _launch(
+    loc: Location, config: Config, job: WindowsJob | None = None
+) -> subprocess.Popen[bytes]:
     args = [sys.executable, "-I", "-m", "reels", "runtime", "run", "--collect", "--poll"]
     if loc.trial:
         args.extend(["--trial", loc.trial])
@@ -74,6 +77,14 @@ def _launch(loc: Location, config: Config) -> subprocess.Popen[bytes]:
         args.append("--use-codex")
     if config.delivery_enabled:
         args.append("--send")
+    if job is not None:
+        return subprocess.Popen(
+            [sys.executable, "-X", "utf8", *args[1:]],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            env={**os.environ, WINDOWS_JOB: job.name},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
     return subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 
 
@@ -84,6 +95,8 @@ class Wizard:
         self.binding = loc.binding() if (loc.root / "telegram.json").exists() else None
         self.lock = threading.RLock()
         self.process: subprocess.Popen[bytes] | None = None
+        self.job: WindowsJob | None = None
+        self.closed = False
         self.task = self.message = self.error = self.link = ""
         self.checked: set[str] = set()
         self.last = time.monotonic()
@@ -110,8 +123,12 @@ class Wizard:
         with self.lock:
             self.last = time.monotonic()
             if self.process and self.process.poll() is not None and not self.task:
-                self.process = None
-                self.error = "Планировщик остановился. Проверьте настройки и запустите снова."
+                try:
+                    self.stop()
+                except ValueError as exc:
+                    self.error = str(exc)
+                else:
+                    self.error = "Планировщик остановился. Проверьте настройки и запустите снова."
             busy = not (self.task or self.process) and _other_process(self.loc)
             report = None
             if self.process and not self.task:
@@ -149,7 +166,7 @@ class Wizard:
 
     def submit(self, name: str, data: dict[str, object]) -> None:
         with self.lock:
-            if self.task or self.process and name != "stop":
+            if self.closed or self.task or self.process and name != "stop":
                 raise ValueError("Дождитесь завершения текущего действия.")
             if name != "stop" and _other_process(self.loc):
                 raise ValueError("Сначала остановите другие процессы Reels.")
@@ -183,9 +200,12 @@ class Wizard:
         if name == "instagram":
             login = data.get("login") is True
             if login:
-                self._progress(
-                    "Войдите в Instagram. Когда увидите ленту, закройте отдельный Chrome через ⌘Q."
+                close = (
+                    "закройте отдельное окно Chrome"
+                    if sys.platform == "win32"
+                    else "завершите отдельный Chrome через ⌘Q"
                 )
+                self._progress(f"Войдите в Instagram. Когда увидите ленту, {close}.")
             accounts.instagram(loc, login=login)
         elif name == "telegram":
             token = data.get("token", "")
@@ -235,31 +255,60 @@ class Wizard:
         self._progress("Проверяем запуск планировщика и бота…")
         if Config.load(self.loc.config) != c or self.loc.binding() != self.binding:
             raise ValueError("Настройки изменились. Откройте мастер заново.")
-        self.process = _launch(self.loc, c)
-        expected = c.enabled(Permissions(collect=True, poll=True, use_codex=True, send=True))
-        for _ in range(160):
-            if self.process.poll() is not None:
-                break
-            active = activity(self.loc.data)
-            if active["run"] and all(active[n] for n, on in expected.items() if on):
-                print("Reels запущен. Для остановки нажмите Ctrl+C.", flush=True)
-                return
-            time.sleep(0.1)
-        self.stop()
-        raise ValueError("Не все процессы запустились. Проверьте, что другие копии Reels закрыты.")
+        try:
+            with self.lock:
+                if self.closed:
+                    raise ValueError("Мастер уже закрыт.")
+                self.job = WindowsJob() if sys.platform == "win32" else None
+                self.process = process = _launch(self.loc, c, self.job)
+            expected = c.enabled(Permissions(collect=True, poll=True, use_codex=True, send=True))
+            for _ in range(160):
+                if process.poll() is not None:
+                    break
+                active = activity(self.loc.data)
+                if active["run"] and all(active[n] for n, on in expected.items() if on):
+                    print("Reels запущен. Для остановки нажмите Ctrl+C.", flush=True)
+                    return
+                time.sleep(0.1)
+            raise ValueError(
+                "Не все процессы запустились. Проверьте, что другие копии Reels закрыты."
+            )
+        except Exception:
+            self.stop()
+            raise
 
     def stop(self) -> None:
-        process = self.process
-        if not process:
-            return
-        if process.poll() is None:
-            process.terminate()
+        with self.lock:
+            process, job = self.process, self.job
             try:
-                process.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-        self.process = None
+                if process and process.poll() is None:
+                    if job:
+                        job.request_stop()
+                    else:
+                        process.terminate()
+                    try:
+                        process.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            raise ValueError("Не удалось дождаться остановки Reels.") from None
+            finally:
+                self.process = self.job = None
+                if job:
+                    job.close(
+                        lambda: (
+                            _other_process(self.loc)
+                            or lock_active(self.loc.data / "media.lock")
+                            or lock_active(self.loc.data / "collector.active")
+                        )
+                    )
+
+    def close(self) -> None:
+        with self.lock:
+            self.closed = True
+            self.stop()
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -352,23 +401,36 @@ class Handler(BaseHTTPRequestHandler):
         result = wizard.state()
         if action == "init":
             result["zones"] = _ZONES
+            result["platform"] = "windows" if sys.platform == "win32" else "mac"
         self._reply(200, json.dumps(result).encode())
+
+
+def _open_wizard(url: str) -> None:
+    try:
+        if sys.platform == "win32":
+            os.startfile(url)
+        else:
+            webbrowser.open(url)
+    except (OSError, webbrowser.Error):
+        print("Откройте ссылку выше в браузере на этом компьютере.", flush=True)
 
 
 def serve() -> None:
     loc = wizard_location()
     setup_install.add_codex_to_path()
     signal.signal(signal.SIGTERM, _interrupt)
-    signal.signal(signal.SIGHUP, _interrupt)
-    with process_lock(loc.root / "setup.lock", ValueError("Мастер уже открыт на этом Mac")):
+    for name in ("SIGHUP", "SIGBREAK"):
+        if (number := getattr(signal, name, None)) is not None:
+            signal.signal(number, _interrupt)
+    with process_lock(loc.root / "setup.lock", ValueError("Мастер уже открыт на этом компьютере")):
         wizard = Wizard(loc)
         with LocalServer(wizard) as server:
-            print("Мастер Reels открыт на этом Mac. Оставьте Терминал открытым.", flush=True)
+            print("Мастер Reels открыт. Оставьте это окно открытым.", flush=True)
             print("Чтобы вернуться в мастер, откройте личную ссылку. Не пересылайте её.")
             print(server.url, flush=True)
             try:
-                webbrowser.open(server.url)
+                _open_wizard(server.url)
                 while wizard.process or wizard.task or time.monotonic() - wizard.last < 1800:
                     server.handle_request()
             finally:
-                wizard.stop()
+                wizard.close()

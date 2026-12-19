@@ -1,6 +1,7 @@
 """HTTP-мастер на loopback. Вместо входов, скачивания и дочерних процессов — заглушки."""
 
 import json
+import sys
 import unittest
 from collections.abc import Callable
 from contextlib import closing
@@ -12,6 +13,7 @@ from time import monotonic, sleep
 from unittest.mock import patch
 
 from reels.adapters.sqlite.database import open_database
+from reels.private import make_private
 from reels.runtime import setup_web as web
 from reels.runtime.bot import Settings
 from reels.runtime.config import WORKERS, Config, Location
@@ -28,6 +30,7 @@ ALL = {**BASIC, "send": True, "use_codex": True}
 class SetupWebTests(unittest.TestCase):
     def setUp(self) -> None:
         self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
+        make_private(self.home, directory=True)
         self.loc = Location(self.home, None)
         self.binding = self.home / "telegram.json"
         self.enterContext(patch("socket.getfqdn", side_effect=AssertionError("Обратный DNS")))
@@ -124,7 +127,9 @@ class SetupWebTests(unittest.TestCase):
         self.request("unknown", status=404)
         self.request("telegram", ["not a dict"], status=400)
         self.request("telegram", {"token": "a" * 4097}, status=400)
-        self.assertIn("zones", self.request("init"))
+        initial = self.request("init")
+        self.assertIn("zones", initial)
+        self.assertEqual(initial["platform"], "windows" if sys.platform == "win32" else "mac")
 
     def test_pairing_link_is_temporary_and_another_action_cannot_interrupt(self) -> None:
         waiting, release = Event(), Event()
@@ -177,7 +182,10 @@ class SetupWebTests(unittest.TestCase):
         self.request("start", ALL, status=409)
         self.assertFalse(self.action("stop")["running"])
         self.action("stop")
-        self.child.terminate.assert_called_once()
+        if sys.platform == "win32":
+            self.child.terminate.assert_not_called()
+        else:
+            self.child.terminate.assert_called_once()
         self.child.wait.assert_called_once()
 
     def test_automatic_schedule_requires_independent_permissions(self) -> None:

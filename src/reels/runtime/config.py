@@ -1,8 +1,6 @@
 """Настройки запуска. Разрешения процесса не расширяются при перечитывании файла."""
 
-import os
 import re
-import stat
 import tomllib
 from dataclasses import dataclass, fields
 from importlib.resources import files
@@ -14,6 +12,7 @@ from reels.application.collector import CLIP_SECONDS, MAX_MEDIA_BYTES, QUEUE_LIM
 from reels.application.judge import MODEL, check_model
 from reels.application.probe import TARGET
 from reels.domain.digest import DEFAULT_LIMIT
+from reels.private import is_link, is_private, make_private
 from reels.runtime.bot import Settings
 from reels.runtime.paths import data_root, trial_directory
 
@@ -72,8 +71,7 @@ class Config:
     def load(cls, path: Path) -> "Config":
         if not path.is_file():
             raise ValueError("Сначала выполните reels runtime init для этой базы")
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_uid != os.getuid():
+        if not is_private(path, allow_read=True):
             raise ValueError("Нужен обычный runtime.toml без прав на запись для других")
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -136,7 +134,7 @@ class Location:
     @property
     def database(self) -> Path:
         path = self.data / "reels.sqlite3"
-        if not path.is_file() or path.is_symlink():
+        if is_link(path) or not path.is_file():
             raise ValueError("Нет базы запуска. Проверьте --trial и выполните reels runtime init")
         return path
 
@@ -155,7 +153,7 @@ class Location:
             pass
         try:
             with self.config.open("xb") as out:
-                os.fchmod(out.fileno(), 0o600)
+                make_private(self.config, fd=out.fileno())
                 out.write(files(__package__).joinpath("runtime.toml").read_bytes())
         except FileExistsError:
             Config.load(self.config)

@@ -1,5 +1,6 @@
 """Видимый браузер с одним отдельным профилем. Вход выполняет владелец."""
 
+import os
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -10,6 +11,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import BrowserContext, Error, Page, sync_playwright
 
 from reels.adapters.instagram.fields import HOSTS, reel_code
+from reels.private import private_mkdir
 
 FEED = "https://www.instagram.com/reels/"
 LOGIN = "https://www.instagram.com/accounts/login/"
@@ -17,6 +19,26 @@ LOGIN = "https://www.instagram.com/accounts/login/"
 
 class BrowserStopped(Exception):
     """Понятная причина остановки без адресов и содержимого страницы."""
+
+
+class ProfileBusy(BrowserStopped):
+    """Chrome ещё держит блокировку отдельного профиля."""
+
+
+def chrome_executable() -> Path:
+    """Вход и последующая проверка должны использовать одну установку Chrome."""
+    if sys.platform == "win32":
+        for key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            directory = os.environ.get(key)
+            if directory and Path(directory).is_absolute():
+                candidate = Path(directory) / "Google" / "Chrome" / "Application" / "chrome.exe"
+                if candidate.is_file():
+                    return candidate
+    elif sys.platform == "darwin":
+        candidate = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        if candidate.is_file():
+            return candidate
+    raise BrowserStopped("Установите Google Chrome и повторите проверку.")
 
 
 def is_feed(url: str) -> bool:
@@ -30,12 +52,14 @@ def is_feed(url: str) -> bool:
 
 @contextmanager
 def chromium(profile: Path, *, chrome: bool = False) -> Iterator[BrowserContext]:
-    profile.mkdir(parents=True, mode=0o700, exist_ok=True)
+    private_mkdir(profile, parents=True, exist_ok=True)
+    executable = chrome_executable() if chrome and sys.platform == "win32" else None
     try:
         with sync_playwright() as pw:
             context = pw.chromium.launch_persistent_context(
                 profile,
-                channel="chrome" if chrome else None,
+                channel="chrome" if chrome and executable is None else None,
+                executable_path=executable,
                 # Для установленного Chrome оставляем штатное хранилище macOS,
                 # как при ручном запуске этого же отдельного профиля.
                 ignore_default_args=["--use-mock-keychain", "--password-store=basic"]
@@ -58,7 +82,7 @@ def chromium(profile: Path, *, chrome: bool = False) -> Iterator[BrowserContext]
                 "Установите Chromium командой playwright install chromium"
             ) from None
         if "ProcessSingleton" in str(exc) or "SingletonLock" in str(exc):
-            raise BrowserStopped("Профиль занят. Закройте предыдущее окно проверки.") from None
+            raise ProfileBusy("Профиль занят. Закройте предыдущее окно проверки.") from None
         raise BrowserStopped("Окно закрыто или браузер не ответил. Проверка остановлена.") from None
 
 
@@ -74,22 +98,27 @@ def open_page(context: BrowserContext, url: str) -> Page:
 
 
 def chrome_login(profile: Path) -> None:
-    """На Mac можно войти вручную в установленном Chrome без управления Playwright."""
-    executable = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-    if sys.platform != "darwin" or not executable.is_file():
-        raise BrowserStopped("Для этого варианта нужен установленный Google Chrome на Mac.")
-    profile.mkdir(parents=True, mode=0o700, exist_ok=True)
-    print(
-        "Войдите на сайте Instagram. После входа завершите отдельный Chrome через ⌘Q.", flush=True
+    """Владелец входит в отдельном экземпляре Chrome без управления Playwright."""
+    executable = chrome_executable()
+    private_mkdir(profile, parents=True, exist_ok=True)
+    close = (
+        "закройте отдельное окно Chrome"
+        if sys.platform == "win32"
+        else "завершите отдельный Chrome через ⌘Q"
     )
+    print(f"Войдите на сайте Instagram. После входа {close}.", flush=True)
+    # На Windows Chrome может остаться в фоне и после закрытия последнего окна.
+    options = ["--disable-background-mode", "--new-window"] if sys.platform == "win32" else []
     result = subprocess.run(
         [
             str(executable),
             f"--user-data-dir={profile}",
             "--no-first-run",
             "--no-default-browser-check",
+            *options,
             LOGIN,
         ],
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,

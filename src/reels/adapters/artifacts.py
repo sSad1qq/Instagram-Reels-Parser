@@ -9,6 +9,7 @@ from pathlib import Path
 from time import time
 
 from reels.application.collector import Artifact, CollectionPaused, MediaFile
+from reels.private import is_link, make_private, private_mkdir
 
 _RESERVE = 256 * 1024 * 1024
 _NAME = re.compile(r"[0-9a-f]{32}")
@@ -16,9 +17,9 @@ _NAME = re.compile(r"[0-9a-f]{32}")
 
 def media_directory(root: Path) -> Path:
     folder = root / "artifacts"
-    if folder.is_symlink():
+    if is_link(folder):
         raise ValueError("Каталог файлов не должен быть ссылкой")
-    folder.mkdir(mode=0o700, exist_ok=True)
+    private_mkdir(folder, exist_ok=True)
     return folder
 
 
@@ -27,7 +28,7 @@ def _path(folder: Path, capture_id: str, number: int) -> Path:
         raise ValueError("Неизвестный идентификатор записи")
     group = folder / capture_id
     path = group / ("video.webm" if number == 0 else f"{number}.jpg")
-    if folder.is_symlink() or group.is_symlink() or path.is_symlink():
+    if is_link(folder) or is_link(group) or is_link(path):
         raise ValueError("Ссылка вместо файла захвата")
     return path
 
@@ -70,13 +71,13 @@ def check_space(folder: Path, required: int = 0) -> None:
 def publish(folder: Path, capture_id: str, files: tuple[MediaFile, ...]) -> list[Artifact]:
     target = _path(folder, capture_id, 0).parent
     staging = folder / (capture_id + ".part")
-    staging.mkdir(mode=0o700)
+    private_mkdir(staging)
     try:
         info = []
         for file in files:
             path = staging / _path(folder, capture_id, file.number).name
             with path.open("xb") as stream:
-                os.fchmod(stream.fileno(), 0o600)
+                make_private(path, fd=stream.fileno())
                 stream.write(file.data)
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -93,24 +94,24 @@ def publish(folder: Path, capture_id: str, files: tuple[MediaFile, ...]) -> list
 
 def recover_files(folder: Path, registered: Callable[[str], bool]) -> int:
     """Вызывать под блокировкой сборщика. Учитываем и недавние незавершённые файлы."""
+    if is_link(folder):
+        raise ValueError("Каталог файлов не должен быть ссылкой")
     total = 0
     before = time() - 86400
     for group in folder.iterdir():
         key = group.name.removesuffix(".part")
-        if not _NAME.fullmatch(key) or group.is_symlink() or not group.is_dir():
+        if not _NAME.fullmatch(key) or is_link(group) or not group.is_dir():
             continue
         contents = list(group.iterdir())
         if (
             group.stat().st_mtime < before
             and not registered(key)
             and all(
-                re.fullmatch(r"[1-6]\.jpg|video\.webm", f.name)
-                and not f.is_symlink()
-                and f.is_file()
+                re.fullmatch(r"[1-6]\.jpg|video\.webm", f.name) and not is_link(f) and f.is_file()
                 for f in contents
             )
         ):
             shutil.rmtree(group)
         else:
-            total += sum(f.stat().st_size for f in contents if not f.is_symlink() and f.is_file())
+            total += sum(f.stat().st_size for f in contents if not is_link(f) and f.is_file())
     return total
