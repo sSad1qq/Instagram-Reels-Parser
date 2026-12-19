@@ -126,6 +126,28 @@ class ViewerBrowserTests(PreferenceFixture):
         self.click("Обновить")
         expect(cards).to_have_count(3)
 
+    def test_arrow_immediately_after_feed_scroll_uses_visible_reel(self) -> None:
+        from playwright.sync_api import expect
+
+        page = self.page
+        self.click("Лента")
+        page.locator(".stage").hover()
+        header = page.locator(".player-head")
+        expect(header).to_contain_text("1 / 2")
+        # Нажимаем ↑ сразу после смены счётчика, до следующего кадра браузера.
+        header.evaluate("""head => {
+            const change = new MutationObserver(() => {
+                if (!head.textContent.includes('2 / 2')) return;
+                change.disconnect();
+                head.dataset.sawSecond = "yes";
+                window.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowUp'}));
+            });
+            change.observe(head, {subtree: true, childList: true, characterData: true});
+        }""")
+        page.mouse.wheel(0, 200)
+        expect(header).to_have_attribute("data-saw-second", "yes")
+        expect(header).to_contain_text("1 / 2")
+
     def test_hover_playback_details_keyboard_wheel_and_mobile(self) -> None:
         from playwright.sync_api import expect
 
