@@ -1,7 +1,9 @@
 """Установка и обновление на временном Mac. Сеть и сам парсер заменены заглушками."""
 
 import os
+import plistlib
 import subprocess
+import sys
 import tarfile
 import unittest
 from pathlib import Path
@@ -14,13 +16,27 @@ SECOND = "b2" * 32
 
 
 class DistributionTests(unittest.TestCase):
-    def test_download_is_the_executable_installer_only(self) -> None:
-        # После изменения скрипта пересобрать ZIP из корня проекта.
-        # python3 -m zipfile -c Install-Reels-Mac.zip 'Install Reels.command'
+    def test_download_contains_only_reels_app_with_current_installer(self) -> None:
+        contents = "Reels.app/Contents/"
+        launcher = contents + "MacOS/Reels"
         with ZipFile(INSTALLER.with_name("Install-Reels-Mac.zip")) as archive:
-            self.assertEqual(archive.namelist(), [INSTALLER.name])
-            self.assertEqual(archive.read(INSTALLER.name), INSTALLER.read_bytes())
-            self.assertTrue(archive.getinfo(INSTALLER.name).external_attr >> 16 & 0o111)
+            names = archive.namelist()
+            self.assertEqual(len(names), len(set(names)))
+            for name in names:
+                self.assertTrue(name.startswith("Reels.app/"), name)
+                self.assertNotIn("..", name.split("/"))
+            info = plistlib.loads(archive.read(contents + "Info.plist"))
+            self.assertEqual(info["CFBundleExecutable"], "Reels")
+            self.assertEqual(info["CFBundlePackageType"], "APPL")
+            self.assertTrue(archive.getinfo(launcher).external_attr >> 16 & 0o111)
+            # Mach-O 64 бит или универсальный бинарник.
+            self.assertIn(
+                archive.read(launcher)[:4],
+                (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"),
+            )
+            self.assertEqual(
+                archive.read(contents + "Resources/Install.command"), INSTALLER.read_bytes()
+            )
 
 
 CURL = """#!/bin/sh
@@ -66,6 +82,9 @@ test "$(pwd -P)" = "$(cat .venv-setup/path)"
 case "$*" in
     "setup --check-installation")
         echo "check $(cat src/reels/revision)" >> "$HOME/actions"
+        if [ -f src/reels/broken ] && [ "${REELS_MAC_APP:-}" = 1 ]; then
+            echo "REELS_ERROR Не удалось проверить версию."
+        fi
         test ! -f src/reels/broken
         ;;
     setup) echo "run $(cat src/reels/revision)" >> "$HOME/actions" ;;
@@ -73,6 +92,8 @@ case "$*" in
 esac
 END
 chmod +x .venv-setup/bin/reels
+echo "Оставьте Терминал открытым в папке $HOME"
+if [ "${REELS_MAC_APP:-}" = 1 ]; then echo "REELS_STAGE check"; fi
 exec .venv-setup/bin/reels setup --check-installation
 """
 
@@ -142,7 +163,9 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(path.read_text(), "личный файл " + str(path.relative_to(self.home)))
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
-    def launch(self, script: Path, *args: str, success: bool = True) -> None:
+    def launch(
+        self, script: Path, *args: str, success: bool = True, mac_app: bool = False
+    ) -> list[str]:
         self.assertTrue(script.resolve().is_relative_to(self.home))
         self.assertTrue(os.access(script, os.X_OK), script)
         result = subprocess.run(
@@ -153,6 +176,7 @@ class InstallerTests(unittest.TestCase):
                 "TMPDIR": str(self.home / "tmp"),
                 "PATH": "/usr/bin:/bin",
                 "LANG": "en_US.UTF-8",
+                **({"REELS_MAC_APP": "1"} if mac_app else {}),
             },
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -160,6 +184,13 @@ class InstallerTests(unittest.TestCase):
             timeout=15,
         )
         self.assertEqual(result.returncode, 0 if success else 1, result.stdout + result.stderr)
+        if mac_app:
+            self.assertEqual(result.stderr, "")
+            self.assertNotIn(str(self.home), result.stdout)
+            self.assertNotIn(".command", result.stdout)
+        else:
+            self.assertNotIn("REELS_STAGE", result.stdout)
+        return result.stdout.splitlines()
 
     def lines(self, name: str) -> list[str]:
         path = self.home / name
@@ -170,6 +201,81 @@ class InstallerTests(unittest.TestCase):
 
     def runs(self) -> list[str]:
         return [s[4:] for s in self.lines("actions") if s.startswith("run ")]
+
+    def test_mac_app_stages_update_fallback_and_rollback_without_shortcuts(self) -> None:
+        self.assertEqual(
+            self.launch(self.script, mac_app=True),
+            [
+                "REELS_STAGE update",
+                "REELS_STAGE download",
+                "REELS_STAGE check",
+                "REELS_STAGE start",
+            ],
+        )
+        self.assertFalse((self.app / INSTALLER.name).exists())
+        self.assertFalse(self.icon.is_symlink())
+        self.assertFalse(self.icon.exists())
+        self.publish(SECOND)
+        self.launch(self.script, mac_app=True)
+        (self.remote / "offline").touch()
+        self.assertEqual(
+            self.launch(self.script, mac_app=True),
+            ["REELS_STAGE update", "REELS_STAGE offline", "REELS_STAGE start"],
+        )
+        before = self.lines("requests")
+        self.assertEqual(
+            self.launch(self.script, "--rollback", mac_app=True),
+            ["REELS_STAGE rollback", "REELS_STAGE check", "REELS_STAGE start"],
+        )
+        self.assertEqual(self.lines("requests"), before)
+        self.assertEqual(self.runs(), [FIRST, SECOND, SECOND, FIRST])
+        self.assertFalse((self.app / INSTALLER.name).exists())
+        self.assertFalse(list(self.icon.parent.iterdir()))
+        self.assertFalse((self.home / "Applications").exists())
+
+    def test_mac_app_preserves_existing_launchers_and_reports_failures(self) -> None:
+        self.app.mkdir()
+        old = self.app / INSTALLER.name
+        old.write_text("Мой файл")
+        self.icon.symlink_to(old)
+        (self.remote / "offline").touch()
+        output = self.launch(self.script, success=False, mac_app=True)
+        self.assertEqual(output[0], "REELS_STAGE update")
+        self.assertTrue(output[-1].startswith("REELS_ERROR Не удалось установить Reels"))
+        self.assertEqual(self.runs(), [])
+        (self.remote / "offline").unlink()
+        self.launch(self.script, mac_app=True)
+        self.publish(SECOND)
+        self.launch(self.script, mac_app=True)
+        self.assertEqual(self.runs(), [FIRST, SECOND])
+        self.assertEqual(old.read_text(), "Мой файл")
+        self.assertEqual(self.icon.readlink(), old)
+
+    def test_mac_app_rejects_concurrent_installation_before_network(self) -> None:
+        if sys.platform == "win32":
+            self.skipTest("Блокировка zsh требует POSIX")
+        import fcntl
+
+        self.app.mkdir()
+        with (self.app / "install.lock").open("a") as lock:
+            fcntl.lockf(lock, fcntl.LOCK_EX)
+            output = self.launch(self.script, mac_app=True, success=False)
+        self.assertEqual(output, ["REELS_ERROR Установка или мастер Reels уже открыты."])
+        self.assertFalse(self.lines("requests"))
+
+    def test_mac_app_failed_preparation_reports_reason_or_starts_last_valid_version(self) -> None:
+        self.publish(SECOND, broken=True)
+        output = self.launch(self.script, success=False, mac_app=True)
+        self.assertEqual(output[-1], "REELS_ERROR Не удалось проверить версию.")
+        self.assertFalse(self.runs())
+        self.assertFalse(self.versions(SECOND))
+        self.publish(FIRST)
+        self.launch(self.script, mac_app=True)
+        self.publish(SECOND, broken=True)
+        output = self.launch(self.script, mac_app=True)
+        self.assertEqual(output[-2:], ["REELS_STAGE offline", "REELS_STAGE start"])
+        self.assertFalse(any(line.startswith("REELS_ERROR") for line in output))
+        self.assertEqual(self.runs(), [FIRST, FIRST])
 
     def test_first_install_repeat_update_and_offline_rollback(self) -> None:
         self.assertTrue(INSTALLER.stat().st_mode & 0o111)

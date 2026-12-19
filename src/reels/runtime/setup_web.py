@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import webbrowser
+from contextlib import redirect_stdout
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
@@ -91,6 +92,9 @@ def _launch(
 class Wizard:
     def __init__(self, loc: Location):
         self.loc = loc
+        self.mac_app = sys.platform == "darwin" and os.getenv("REELS_MAC_APP") == "1"
+        self._app_output = sys.stdout if self.mac_app else None
+        self._app_running = False
         self.config = load_config(loc)
         self.binding = loc.binding() if (loc.root / "telegram.json").exists() else None
         self.lock = threading.RLock()
@@ -267,7 +271,9 @@ class Wizard:
                     break
                 active = activity(self.loc.data)
                 if active["run"] and all(active[n] for n, on in expected.items() if on):
-                    print("Reels запущен. Для остановки нажмите Ctrl+C.", flush=True)
+                    with self.lock:
+                        if self.process is process:
+                            self._stage(True)
                     return
                 time.sleep(0.1)
             raise ValueError(
@@ -276,6 +282,21 @@ class Wizard:
         except Exception:
             self.stop()
             raise
+
+    def _stage(self, running: bool) -> None:
+        if not self.mac_app:
+            if running:
+                print("Reels запущен. Для остановки нажмите Ctrl+C.", flush=True)
+            return
+        if self._app_running == running:
+            return
+        self._app_running = running
+        try:
+            stage = "running" if running else "stopped"
+            print(f"REELS_STAGE {stage}", file=self._app_output, flush=True)
+        except BrokenPipeError:
+            # Приложение уже завершилось. Дочерние процессы всё равно нужно остановить.
+            pass
 
     def stop(self) -> None:
         with self.lock:
@@ -294,6 +315,7 @@ class Wizard:
                             process.wait(timeout=5)
                         except subprocess.TimeoutExpired:
                             raise ValueError("Не удалось дождаться остановки Reels.") from None
+                self._stage(False)
             finally:
                 self.process = self.job = None
                 if job:
@@ -402,6 +424,7 @@ class Handler(BaseHTTPRequestHandler):
         if action == "init":
             result["zones"] = _ZONES
             result["platform"] = "windows" if sys.platform == "win32" else "mac"
+            result["mac_app"] = wizard.mac_app
         self._reply(200, json.dumps(result).encode())
 
 
@@ -425,10 +448,18 @@ def serve() -> None:
     with process_lock(loc.root / "setup.lock", ValueError("Мастер уже открыт на этом компьютере")):
         wizard = Wizard(loc)
         with LocalServer(wizard) as server:
-            print("Мастер Reels открыт. Оставьте это окно открытым.", flush=True)
-            print("Чтобы вернуться в мастер, откройте личную ссылку. Не пересылайте её.")
-            print(server.url, flush=True)
             try:
+                if wizard.mac_app:
+                    parent = os.getenv("REELS_MAC_PARENT_PID")
+                    print("REELS_READY " + server.url, flush=True)
+                    # Оставляем в канале приложения только адрес и смену состояния.
+                    with open(os.devnull, "w") as quiet, redirect_stdout(quiet):
+                        while not parent or str(os.getppid()) == parent:
+                            server.handle_request()
+                    return
+                print("Мастер Reels открыт. Оставьте это окно открытым.", flush=True)
+                print("Чтобы вернуться в мастер, откройте личную ссылку. Не пересылайте её.")
+                print(server.url, flush=True)
                 _open_wizard(server.url)
                 while wizard.process or wizard.task or time.monotonic() - wizard.last < 1800:
                     server.handle_request()

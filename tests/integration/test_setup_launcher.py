@@ -57,7 +57,7 @@ class LauncherTests(unittest.TestCase):
         path.write_text("#!/bin/sh\n" + code)
         path.chmod(0o700)
 
-    def launch(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def launch(self, *args: str, mac_app: bool = False) -> subprocess.CompletedProcess[str]:
         self.launcher.write_text(self.script)
         return subprocess.run(
             ["/bin/zsh", "-f", str(self.launcher), *args],
@@ -69,6 +69,7 @@ class LauncherTests(unittest.TestCase):
                 "UV_ACTIVE": "1",
                 "UV_PROJECT": str(self.home),
                 "UV_WORKING_DIR": str(self.home),
+                **({"REELS_MAC_APP": "1"} if mac_app else {}),
             },
             stdin=subprocess.DEVNULL,
             cwd=self.home,
@@ -82,6 +83,7 @@ class LauncherTests(unittest.TestCase):
         self.program(self.uv, FAKE_UV)
         result = self.launch()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("REELS_STAGE", result.stdout)
         self.assertEqual(
             (self.home / "sync").read_text().strip(),
             "sync --locked --no-dev --extra probe --extra media --python 3.13",
@@ -90,6 +92,40 @@ class LauncherTests(unittest.TestCase):
         self.assertFalse((self.project / ".venv").exists())
         self.assertFalse((self.home / "url").exists())
         self.assertFalse((self.home / "browser").exists())
+
+    def test_mac_app_only_reports_stages_during_preparation_and_launch(self) -> None:
+        self.chrome.unlink()
+        self.uv_archive("aarch64")
+        result = self.launch("--prepare", mac_app=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(
+            result.stdout.splitlines(),
+            ["REELS_STAGE python", "REELS_STAGE browser", "REELS_STAGE check"],
+        )
+        self.assertEqual((self.home / "start").read_text(), "setup --check-installation\n")
+        self.assertTrue((self.home / "browser").exists())
+        result = self.launch(mac_app=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            ["REELS_STAGE python", "REELS_STAGE browser", "REELS_STAGE start"],
+        )
+
+    def test_mac_app_rejects_failed_setup_without_exposing_diagnostics(self) -> None:
+        self.program(self.uv, FAKE_UV + 'echo "$HOME"\necho private-token >&2\nexit 1\n')
+        result = self.launch("--prepare", mac_app=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stderr, "")
+        self.assertNotIn("private-token", result.stdout)
+        self.assertNotIn(str(self.home), result.stdout)
+        self.assertIn("REELS_ERROR Не удалось подготовить окружение", result.stdout)
+        self.assertFalse((self.home / "start").exists())
+        self.program(self.uv, FAKE_UV + "echo 'exit 42' >> .venv-setup/bin/reels\n")
+        result = self.launch("--prepare", mac_app=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("REELS_ERROR Reels не прошёл проверку", result.stdout)
+        self.assertNotIn("REELS_STAGE start", result.stdout)
 
     def test_prepare_checks_installation_then_normal_launch_reuses_environment(self) -> None:
         self.program(self.uv, FAKE_UV)

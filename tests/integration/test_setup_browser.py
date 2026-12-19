@@ -90,6 +90,10 @@ class SetupBrowserTests(unittest.TestCase):
         p.locator("#token").fill("fake-value")
         p.locator("#pair").click()
         p.locator("#openBot").wait_for()
+        self.assertEqual(
+            p.locator("a[href]").evaluate_all("links => links.map(a => a.href)"),
+            ["https://t.me/BotFather", "https://t.me/example_bot?start=test"],
+        )
         self.assertEqual(p.locator("#token").input_value(), "")
         self.pair.set()
         p.locator("#codex").wait_for()
@@ -111,6 +115,7 @@ class SetupBrowserTests(unittest.TestCase):
         p.locator("#send").check()
         p.locator("#start").click()
         p.locator("#stop").wait_for()
+        self.assertIn("Ctrl+C", p.locator("#liveHint").inner_text())
         self.assertFalse(self.mock_codex.call_args.kwargs["login"])
         p.locator("#stop").click()
         p.locator("#start").wait_for()
@@ -119,6 +124,39 @@ class SetupBrowserTests(unittest.TestCase):
         p.locator("#start").wait_for()
         self.assertFalse(p.locator("#send").is_checked())
         self.assertEqual(Config.load(self.loc.config).session_size, 4)
+        self.assertFalse(self.errors)
+
+    def test_mac_app_layout_and_controls(self) -> None:
+        p = self.page
+        self.server.wizard.mac_app = True
+        p.reload()
+        p.locator("html.mac-app #login").wait_for()
+        for width, height in ((768, 540), (960, 690)):
+            p.set_viewport_size({"width": width, "height": height})
+            self.assertTrue(
+                p.locator("main").evaluate(
+                    """main => {
+                      const box = main.getBoundingClientRect();
+                      const style = getComputedStyle(main);
+                      return box.left === 0 && box.top === 0 && box.width === innerWidth
+                        && box.height >= innerHeight && style.borderRadius === "0px"
+                        && style.boxShadow === "none";
+                    }"""
+                )
+            )
+        self.accounts()
+        p.locator("#manual").click()
+        p.locator("#schedule button[type=submit]").click()
+        p.locator("#start").click()
+        p.locator("#stop").wait_for()
+        self.assertIn("Оставьте Reels открытым", p.locator("#liveHint").inner_text())
+        self.assertNotRegex(p.locator("body").inner_text(), r"вкладк|Ctrl\+C|окн. запуска")
+        p.locator("#stop").click()
+        p.locator("#start").wait_for()
+        p.route("**/api/start", lambda route: route.fulfill(status=403))
+        p.locator("#start").click()
+        p.locator("#error").wait_for()
+        self.assertIn("Откройте Reels заново", p.locator("#error").inner_text())
         self.assertFalse(self.errors)
 
     def test_manual_schedule_mobile(self) -> None:
