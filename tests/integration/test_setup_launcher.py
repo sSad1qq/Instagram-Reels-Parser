@@ -18,7 +18,12 @@ echo "$@" > "$HOME/sync"
 mkdir -p .venv-setup/bin
 echo '#!/bin/sh' > .venv-setup/bin/reels
 echo 'echo "$@" >> "$HOME/start"' >> .venv-setup/bin/reels
-chmod +x .venv-setup/bin/reels
+cat > .venv-setup/bin/python <<'END'
+#!/bin/sh
+echo "$@" >> "$HOME/browser"
+test ! -f "$HOME/browser-failed"
+END
+chmod +x .venv-setup/bin/reels .venv-setup/bin/python
 """
 
 
@@ -39,7 +44,6 @@ class LauncherTests(unittest.TestCase):
         )
         self.script = self.script.replace("/usr/bin/uname -m", "echo arm64")
         self.script = self.script.replace("/usr/bin/sw_vers -productVersion", "echo 14.0")
-        self.script = self.script.replace("/usr/bin/open", 'echo "website"')
         self.script = self.script.replace("/usr/bin/curl", '"$HOME/download"')
         self.script = self.script.replace("/opt/homebrew/bin /usr/local/bin /opt/local/bin", "")
         self.program(
@@ -53,7 +57,7 @@ class LauncherTests(unittest.TestCase):
         path.write_text("#!/bin/sh\n" + code)
         path.chmod(0o700)
 
-    def launch(self, answer: str = "", *args: str) -> subprocess.CompletedProcess[str]:
+    def launch(self, *args: str) -> subprocess.CompletedProcess[str]:
         self.launcher.write_text(self.script)
         return subprocess.run(
             ["/bin/zsh", "-f", str(self.launcher), *args],
@@ -66,7 +70,7 @@ class LauncherTests(unittest.TestCase):
                 "UV_PROJECT": str(self.home),
                 "UV_WORKING_DIR": str(self.home),
             },
-            input=answer,
+            stdin=subprocess.DEVNULL,
             cwd=self.home,
             timeout=10,
             capture_output=True,
@@ -85,10 +89,11 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual((self.home / "start").read_text(), "setup\n")
         self.assertFalse((self.project / ".venv").exists())
         self.assertFalse((self.home / "url").exists())
+        self.assertFalse((self.home / "browser").exists())
 
     def test_prepare_checks_installation_then_normal_launch_reuses_environment(self) -> None:
         self.program(self.uv, FAKE_UV)
-        result = self.launch("", "--prepare")
+        result = self.launch("--prepare")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("sync --locked --no-dev", (self.home / "sync").read_text())
         self.assertEqual((self.home / "start").read_text(), "setup --check-installation\n")
@@ -104,7 +109,7 @@ class LauncherTests(unittest.TestCase):
         self.program(self.uv, FAKE_UV)
         for args in (("",), ("--check-installation",), ("--prepare", "--prepare"), ("--", "x")):
             with self.subTest(args=args):
-                result = self.launch("да\n", *args)
+                result = self.launch(*args)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("--prepare", result.stderr)
         self.assertFalse((self.home / "sync").exists())
@@ -113,24 +118,27 @@ class LauncherTests(unittest.TestCase):
 
     def test_failed_installation_cannot_open_wizard_or_report_success(self) -> None:
         self.program(self.uv, FAKE_UV + "exit 1\n")
-        self.assertNotEqual(self.launch("", "--prepare").returncode, 0)
+        self.assertNotEqual(self.launch("--prepare").returncode, 0)
         self.assertFalse((self.home / "start").exists())
         self.program(self.uv, FAKE_UV + "echo 'exit 42' >> .venv-setup/bin/reels\n")
-        self.assertEqual(self.launch("", "--prepare").returncode, 42)
+        self.assertEqual(self.launch("--prepare").returncode, 42)
         self.assertEqual((self.home / "start").read_text(), "setup --check-installation\n")
 
-    def test_explicit_download_and_cache_for_intel(self) -> None:
-        self.script = self.script.replace("echo arm64", "echo x86_64")
-        self.program(self.uv, 'echo "uv 0.7.0"')
+    def uv_archive(self, architecture: str) -> None:
         binary = self.home / "fake"
         self.program(binary, FAKE_UV)
         archive = self.home / "fixture.tar.gz"
         with tarfile.open(archive, "w:gz") as out:
-            out.add(binary, "uv-x86_64-apple-darwin/uv")
+            out.add(binary, f"uv-{architecture}-apple-darwin/uv")
         checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
         self.script = re.sub("digest=[a-f0-9]{64}", "digest=" + checksum, self.script)
-        for answer in ("да\n", ""):
-            result = self.launch(answer)
+
+    def test_automatic_download_and_cache_for_intel(self) -> None:
+        self.script = self.script.replace("echo arm64", "echo x86_64")
+        self.program(self.uv, 'echo "uv 0.7.0"')
+        self.uv_archive("x86_64")
+        for _ in range(2):
+            result = self.launch()
             self.assertEqual(result.returncode, 0, result.stderr)
         downloads = (self.home / "url").read_text().splitlines()
         self.assertEqual(len(downloads), 1)
@@ -138,23 +146,44 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("--no-install-package onnxruntime", (self.home / "sync").read_text())
         self.assertEqual((self.home / "start").read_text(), "setup\nsetup\n")
 
-    def test_declined_download_and_invalid_archive_cannot_install_or_launch(self) -> None:
-        self.assertNotEqual(self.launch("нет\n").returncode, 0)
-        self.assertFalse((self.home / "url").exists())
+    def test_fresh_mac_downloads_uv_and_browser_without_terminal_input(self) -> None:
+        self.chrome.unlink()
+        self.uv_archive("aarch64")
+        result = self.launch("--prepare")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("[да/Нет]", result.stdout)
+        self.assertIn("/uv-aarch64-apple-darwin.tar.gz", (self.home / "url").read_text())
+        self.assertEqual(
+            (self.home / "browser").read_text().strip(),
+            "-I -m playwright install --no-shell --no-remove chromium",
+        )
+        self.assertEqual((self.home / "start").read_text(), "setup --check-installation\n")
+
+    def test_invalid_archive_cannot_install_or_launch(self) -> None:
         (self.home / "fixture.tar.gz").write_bytes(b"damaged")
-        rejected = self.launch("y\n")
+        rejected = self.launch()
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn("Контрольная сумма", rejected.stderr)
         self.assertIn("/uv-aarch64-apple-darwin.tar.gz", (self.home / "url").read_text())
         self.assertFalse((self.home / "start").exists())
         self.assertFalse(list(self.home.rglob(".download.*")))
 
-    def test_missing_chrome_and_linked_environment_stop_before_sync(self) -> None:
+    def test_browser_failure_stops_installation_and_retry_opens_wizard(self) -> None:
         self.program(self.uv, FAKE_UV)
         self.chrome.unlink()
-        self.assertNotIn("website", self.launch().stdout)
-        self.assertIn("website https://www.google.com/chrome/", self.launch("y\n").stdout)
-        self.program(self.chrome, "exit 1")
+        failure = self.home / "browser-failed"
+        failure.touch()
+        result = self.launch("--prepare")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Не удалось подготовить браузер", result.stderr)
+        self.assertFalse((self.home / "start").exists())
+        failure.unlink()
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.home / "start").read_text(), "setup\n")
+
+    def test_linked_environment_stops_before_sync(self) -> None:
+        self.program(self.uv, FAKE_UV)
         (self.project / ".venv-setup").symlink_to(self.home)
         self.assertNotEqual(self.launch().returncode, 0)
         self.assertFalse((self.home / "sync").exists())

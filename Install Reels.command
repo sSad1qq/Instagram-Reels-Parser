@@ -3,6 +3,8 @@
 set -eu
 setopt pipefail
 umask 077
+# Установщик и мастер не запрашивают ввод в Терминале.
+exec </dev/null
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
 unset PYTHONHOME PYTHONPATH VIRTUAL_ENV UV_PROJECT_ENVIRONMENT UV_PROJECT UV_WORKING_DIR
 
@@ -127,6 +129,7 @@ make_shortcut() {
 
 main() {
     [[ $# -eq 0 || ( $# -eq 1 && "$1" == --rollback ) ]] || fail 'Допустим только параметр --rollback.'
+    print 'Оставьте это окно открытым. Настройка продолжится в браузере.'
     [[ "$HOME" == /* && "$HOME" != / ]] || fail 'Не найдена домашняя папка пользователя.'
     [[ ! -L "$app" && ! -L "$versions" && ! -L "$app/active" && ! -L "$app/install.lock" ]] ||
         fail 'Проверьте папку установки Reels. В ней обнаружена подмена пути ссылкой.'
