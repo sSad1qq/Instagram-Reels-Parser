@@ -1,16 +1,19 @@
 """HTTP-мастер на loopback. Вместо входов, скачивания и дочерних процессов — заглушки."""
 
 import json
+import os
 import sys
 import unittest
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from http.client import HTTPConnection
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic, sleep
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from reels.adapters.sqlite.database import open_database
 from reels.private import make_private
@@ -34,7 +37,7 @@ class SetupWebTests(unittest.TestCase):
         self.loc = Location(self.home, None)
         self.binding = self.home / "telegram.json"
         self.enterContext(patch("socket.getfqdn", side_effect=AssertionError("Обратный DNS")))
-        self.enterContext(patch("reels.runtime.setup_web.print", create=True))
+        self.output = self.enterContext(patch("reels.runtime.setup_web.print", create=True))
         self.enterContext(patch("reels.runtime.setup_install.codex_available", return_value=True))
         self.enterContext(patch.object(web, "find_spec", return_value=True))
         self.enterContext(patch("reels.runtime.setup_accounts.instagram"))
@@ -130,6 +133,90 @@ class SetupWebTests(unittest.TestCase):
         initial = self.request("init")
         self.assertIn("zones", initial)
         self.assertEqual(initial["platform"], "windows" if sys.platform == "win32" else "mac")
+        self.assertFalse(initial["mac_app"])
+
+    def app_mode(self) -> StringIO:
+        output = self.enterContext(redirect_stdout(StringIO()))
+        mac = SimpleNamespace(platform="darwin", stdout=output, executable=sys.executable)
+        self.enterContext(patch.object(web, "sys", mac))
+        self.enterContext(patch.dict(os.environ, REELS_MAC_APP="1", REELS_MAC_PARENT_PID=""))
+        self.output.side_effect = print
+        self.server.wizard = web.Wizard(self.loc)
+        return output
+
+    def test_only_mac_app_can_enable_embedded_mode(self) -> None:
+        for platform, enabled in (("win32", "1"), ("linux", "1"), ("darwin", "0")):
+            with (
+                patch.object(web, "sys", SimpleNamespace(platform=platform)),
+                patch.dict(os.environ, REELS_MAC_APP=enabled),
+            ):
+                self.assertFalse(web.Wizard(self.loc).mac_app)
+        self.assertFalse(self.request("init", {"mac_app": True})["mac_app"])
+        self.app_mode()
+        self.assertTrue(self.request("init")["mac_app"])
+        for header in ("Origin", "Host", "X-Reels-Setup"):
+            self.request("init", headers={header: "invalid"}, status=403)
+
+    def test_mac_app_reports_only_actual_changes_in_parser_state(self) -> None:
+        output = self.app_mode()
+        self.configure()
+        self.fake_workers()
+        self.action("start", {"collect": True}, fail=True)
+        self.assertEqual(output.getvalue(), "")
+        self.action("start", BASIC)
+        self.action("stop")
+        self.action("stop")
+        self.assertEqual(output.getvalue(), "REELS_STAGE running\nREELS_STAGE stopped\n")
+        self.action("start", BASIC)
+        with patch.object(output, "write", side_effect=BrokenPipeError):
+            self.server.wizard.close()
+        self.assertEqual(self.child.wait.call_count, 2)
+
+    def test_mac_app_stays_open_until_sigterm(self) -> None:
+        self.check_app_close(abrupt=False)
+
+    def test_mac_app_stops_when_its_parent_exits(self) -> None:
+        self.check_app_close(abrupt=True)
+
+    def check_app_close(self, *, abrupt: bool) -> None:
+        output = self.app_mode()
+        signals = Mock(spec=["signal", "SIGTERM"])
+        wizard = self.server.wizard
+        wizard.last -= 1900
+
+        def handle() -> None:
+            self.assertIsNone(wizard.process)
+            print("Подсказка входа для Терминала")
+            wizard.process = self.child
+            if not abrupt:
+                number, interrupt = signals.signal.call_args.args
+                self.assertIs(number, signals.SIGTERM)
+                interrupt(number, None)
+
+        with (
+            patch.object(web, "signal", signals),
+            patch.object(web, "wizard_location", return_value=self.loc),
+            patch("reels.runtime.setup_install.add_codex_to_path"),
+            patch.object(web, "Wizard", return_value=wizard),
+            patch.object(web, "LocalServer") as local,
+            patch.object(web, "_open_wizard", side_effect=AssertionError),
+            patch.dict(os.environ, REELS_MAC_PARENT_PID="42" if abrupt else ""),
+            patch.object(os, "getppid", side_effect=[42, 1]),
+        ):
+            server = local.return_value.__enter__.return_value
+            server.url = self.server.url
+            server.handle_request.side_effect = handle
+            if abrupt:
+                web.serve()
+            else:
+                with self.assertRaises(KeyboardInterrupt):
+                    web.serve()
+            server.handle_request.assert_called_once()
+            self.output.assert_called_once_with("REELS_READY " + server.url, flush=True)
+            self.assertEqual(output.getvalue(), "REELS_READY " + server.url + "\n")
+            self.assertTrue(wizard.closed)
+            self.child.terminate.assert_called_once()
+            self.child.wait.assert_called_once()
 
     def test_pairing_link_is_temporary_and_another_action_cannot_interrupt(self) -> None:
         waiting, release = Event(), Event()

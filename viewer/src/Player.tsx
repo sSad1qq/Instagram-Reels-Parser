@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import {
   CaretDown,
   CaretUp,
@@ -333,7 +333,8 @@ export function Player({ items, code, feed, move, close, revision }: Props) {
       move(next.code)
     }
   }
-  useEffect(() => {
+  // После прокрутки клавиши должны работать с новым индексом уже в первом кадре.
+  useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.altKey || e.ctrlKey || e.metaKey || e.target instanceof HTMLInputElement) return
       const player = video.current

@@ -3,29 +3,47 @@
 set -eu
 umask 077
 exec </dev/null
-cd "${0:A:h}"
+mac_app=${REELS_MAC_APP:-0}
+if [[ "$mac_app" == 1 ]]; then
+    # Только сообщения мастера попадают в приложение. Диагностика библиотек
+    # может содержать пути, адреса серверов и параметры подключения.
+    exec 3>&1 >/dev/null 2>&1
+fi
 
 setup_error() {
-    print -ru2 -- "$1"
+    if [[ "$mac_app" == 1 ]]; then
+        print -ru3 -- "REELS_ERROR ${2:-$1}"
+    else
+        print -ru2 -- "$1"
+    fi
     exit 1
 }
 
+stage() {
+    if [[ "$mac_app" == 1 ]]; then print -ru3 -- "REELS_STAGE $1"; fi
+}
+
+cd "${0:A:h}" || setup_error 'Не удалось открыть папку программы.'
 setup_args=(setup)
 if (( $# > 0 )); then
     [[ $# = 1 && "$1" = --prepare ]] \
-        || setup_error 'Откройте мастер без аргументов или укажите только --prepare для проверки установки.'
+        || setup_error 'Откройте мастер без аргументов или укажите только --prepare для проверки установки.' \
+            'Неверные параметры запуска мастера.'
     setup_args+=(--check-installation)
 fi
 
 print 'Мастер настройки Reels для Mac'
 if [[ ! -f uv.lock || ! -f pyproject.toml || ! -d src/reels ]]; then
-    setup_error 'Распакуйте проект целиком. Откройте «Настроить Reels.command» из его папки.'
+    setup_error 'Распакуйте проект целиком. Откройте «Настроить Reels.command» из его папки.' \
+        'В загруженной версии Reels не хватает файлов. Повторите установку.'
 fi
 if [[ -L .venv-setup ]]; then
-    setup_error 'Папка .venv-setup оказалась ссылкой. Распакуйте проект в новую папку.'
+    setup_error 'Папка .venv-setup оказалась ссылкой. Распакуйте проект в новую папку.' \
+        'Папка окружения оказалась ссылкой. Установка остановлена.'
 fi
 
 # Закреплённые сборки из https://github.com/astral-sh/uv/releases/tag/0.13.7
+stage python
 uv_version=0.13.7
 sync_options=(--locked --no-dev --extra probe --extra media --python 3.13)
 case "$(/usr/bin/uname -m)" in
@@ -96,12 +114,24 @@ fi
 "$uv_bin" sync "${sync_options[@]}" \
     || setup_error 'Не удалось подготовить окружение. Проверьте доступ к сети и свободное место.'
 if [[ ! -f .venv-setup/bin/reels || ! -x .venv-setup/bin/reels ]]; then
-    setup_error 'После установки не найден исполняемый файл Reels. Повторите установку в новой папке.'
+    setup_error 'После установки не найден исполняемый файл Reels. Повторите установку в новой папке.' \
+        'Не удалось подготовить файлы Reels. Повторите установку.'
 fi
+stage browser
 if [[ ! -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' ]]; then
     print 'Google Chrome не найден. Готовим отдельный браузер для Reels…'
     # Playwright использует свой кэш. Сохраняем сборки для других приложений и отката.
     .venv-setup/bin/python -I -m playwright install --no-shell --no-remove chromium \
         || setup_error 'Не удалось подготовить браузер. Проверьте подключение и повторите запуск.'
+fi
+if [[ "$mac_app" == 1 ]]; then
+    if (( $# > 0 )); then
+        stage check
+        .venv-setup/bin/reels "${setup_args[@]}" \
+            || setup_error 'Reels не прошёл проверку установки. Проверьте настройки и доступ к локальным данным.'
+        exit 0
+    fi
+    stage start
+    exec 1>&3 3>&-
 fi
 exec .venv-setup/bin/reels "${setup_args[@]}"

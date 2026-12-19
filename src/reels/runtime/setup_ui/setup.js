@@ -8,7 +8,7 @@ if (location.hash) {
   sessionStorage.setItem("setup", key);
 }
 
-let state, page = 0, automatic = false, timer, pending = false;
+let state, macApp, page = 0, automatic = false, timer, pending = false;
 function showError(message) {
   el("error").textContent = message;
   el("error").hidden = !message;
@@ -60,6 +60,12 @@ function addTime(value = "") {
 
 function init() {
   const windows = state.platform === "windows";
+  macApp = state.mac_app;
+  if (macApp) {
+    document.documentElement.classList.add("mac-app");
+    el("reload").textContent = "повторите проверку";
+    el("liveHint").textContent = "Оставьте Reels открытым. Чтобы остановить сбор и бота, нажмите «Остановить парсер».";
+  }
   el("platform").textContent = windows ? "для Windows" : "для Mac";
   el("closeKey").textContent = windows ? "Alt + F4" : "⌘ Q";
   const size = windows ? 132 : 115;
@@ -159,7 +165,9 @@ async function request(action, data = {}) {
       headers: {"Content-Type": "application/json", "X-Reels-Setup": key || ""},
       body: JSON.stringify(data),
     });
-    if (response.status === 403) throw new Error("Ссылка недействительна. Откройте личную ссылку из окна запуска.");
+    if (response.status === 403) throw new Error(macApp === false
+      ? "Ссылка недействительна. Откройте личную ссылку из окна запуска."
+      : "Сеанс мастера завершён. Откройте Reels заново.");
     if (response.status === 409) throw new Error((await response.json()).error);
     if (!response.ok) throw new Error("Повторите действие или перезапустите мастер.");
     state = await response.json();
@@ -168,7 +176,10 @@ async function request(action, data = {}) {
     render();
   } catch (e) {
     el("loading").hidden = true;
-    showError(e instanceof TypeError ? "Нет связи с мастером. Проверьте окно запуска и откройте мастер заново." : e.message);
+    const disconnected = macApp === false
+      ? "Нет связи с мастером. Проверьте окно запуска и откройте мастер заново."
+      : "Нет связи с мастером. Перезапустите Reels.";
+    showError(e instanceof TypeError ? disconnected : e.message);
   } finally {
     pending = false;
     if (state?.task || state?.running) timer = setTimeout(() => request("state"), state.task ? 700 : 4000);

@@ -1,5 +1,6 @@
 """Видимый браузер с одним отдельным профилем. Вход выполняет владелец."""
 
+import atexit
 import os
 import subprocess
 import sys
@@ -140,21 +141,28 @@ def chrome_login(profile: Path) -> None:
     print(f"Войдите на сайте Instagram. После входа {close}.", flush=True)
     # На Windows Chrome может остаться в фоне и после закрытия последнего окна.
     options = ["--disable-background-mode", "--new-window"] if sys.platform == "win32" else []
-    result = subprocess.run(
-        [
-            str(executable),
-            f"--user-data-dir={profile}",
-            "--no-first-run",
-            "--no-default-browser-check",
-            *options,
-            LOGIN,
-        ],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    if result.returncode:
+    command = [
+        str(executable),
+        f"--user-data-dir={profile}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        *options,
+        LOGIN,
+    ]
+    quiet = subprocess.DEVNULL
+    if sys.platform == "darwin" and os.getenv("REELS_MAC_APP") == "1":
+        # Мастер может закрыться, пока его фоновый поток ждёт входа.
+        # Просим завершиться только тот Chrome, который запустили для этого профиля.
+        with subprocess.Popen(command, stdin=quiet, stdout=quiet, stderr=quiet) as process:
+            stop = atexit.register(process.terminate)
+            try:
+                status = process.wait()
+            finally:
+                atexit.unregister(stop)
+    else:
+        result = subprocess.run(command, check=False, stdin=quiet, stdout=quiet, stderr=quiet)
+        status = result.returncode
+    if status:
         raise BrowserStopped("Chrome завершился с ошибкой. Проверьте окно браузера.")
 
 
