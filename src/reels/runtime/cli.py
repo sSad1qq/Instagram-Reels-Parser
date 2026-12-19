@@ -146,7 +146,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="reels", description="Проверка обработки показа Reels")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("demo", help="обработать один вымышленный показ без сети")
-    commands.add_parser("setup", help="открыть мастер первоначальной настройки на Mac")
+    setup = commands.add_parser(
+        "setup", help="открыть мастер первоначальной настройки на Mac", allow_abbrev=False
+    )
+    setup.add_argument(
+        "--check-installation",
+        action="store_true",
+        help="проверить окружение и совместимость данных без запуска мастера и входа в аккаунты",
+    )
     runtime_commands(commands.add_parser("runtime", help="процессы и расписание на Mac"))
     recovery_commands(commands.add_parser("recovery", help="резервная копия и восстановление"))
     _media_commands(commands.add_parser("media", help="локальная обработка кадров и речи"))
@@ -224,6 +231,20 @@ def main() -> None:
     check.add_argument("session", help="идентификатор из вывода probe")
     args = parser.parse_args()
     if args.command == "setup":
+        if args.check_installation:
+            try:
+                from reels.runtime.setup_check import check_installation
+
+                check_installation()
+            except KeyboardInterrupt:
+                parser.exit(130, "Проверка установки отменена.\n")
+            except ImportError:
+                parser.exit(1, "Не найдены компоненты проверки. Повторите установку Reels.\n")
+            except ValueError as exc:
+                parser.exit(1, f"Проверка установки Reels не пройдена. {exc}\n")
+            print("Установка Reels проверена. Мастер готов к запуску.")
+            return
+
         from reels.runtime.setup_web import serve as serve_setup
 
         try:

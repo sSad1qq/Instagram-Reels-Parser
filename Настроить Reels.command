@@ -16,6 +16,13 @@ setup_confirm() {
     [[ "$answer" = (д|Д|да|Да|ДА|y|Y|yes|Yes|YES) ]]
 }
 
+setup_args=(setup)
+if (( $# > 0 )); then
+    [[ $# = 1 && "$1" = --prepare ]] \
+        || setup_error 'Откройте мастер без аргументов или укажите только --prepare для проверки установки.'
+    setup_args+=(--check-installation)
+fi
+
 print 'Мастер настройки Reels для Mac'
 if [[ ! -f uv.lock || ! -f pyproject.toml || ! -d src/reels ]]; then
     setup_error 'Распакуйте проект целиком. Откройте «Настроить Reels.command» из его папки.'
@@ -74,19 +81,22 @@ if [[ -z "$uv_bin" ]]; then
     if ! setup_confirm "Скачать uv $uv_version с GitHub (astral-sh/uv) в кэш этого пользователя?"; then
         setup_error 'Загрузка отменена. Когда будете готовы, снова откройте мастер.'
     fi
-    /bin/mkdir -p "$cache"
+    /bin/mkdir -p "$cache" || setup_error 'Не удалось создать папку для uv. Проверьте права.'
     (
-        work=$(/usr/bin/mktemp -d "$cache/.download.XXXXXXXX")
+        work=$(/usr/bin/mktemp -d "$cache/.download.XXXXXXXX") \
+            || setup_error 'Не удалось создать временную папку для загрузки uv.'
         trap '/bin/rm -rf -- "$work"' EXIT
-        cd "$work"
+        cd "$work" || setup_error 'Не удалось открыть временную папку для загрузки uv.'
         /usr/bin/curl -q -fSL --proto '=https' --proto-redir '=https' --retry 2 \
             --connect-timeout 15 --max-time 180 -o uv.tar.gz \
             "https://github.com/astral-sh/uv/releases/download/$uv_version/$target.tar.gz" \
             || setup_error 'Не удалось скачать uv. Проверьте подключение и повторите запуск.'
         print -r -- "$digest  uv.tar.gz" | /usr/bin/shasum -a 256 -c - \
             || setup_error 'Контрольная сумма uv не совпала. Установка остановлена.'
-        /usr/bin/tar -xzf uv.tar.gz "$target/uv"
-        /bin/mv -f "$target/uv" "$cache/uv"
+        /usr/bin/tar -xzf uv.tar.gz "$target/uv" \
+            || setup_error 'Не удалось распаковать uv. Проверьте свободное место.'
+        /bin/mv -f "$target/uv" "$cache/uv" \
+            || setup_error 'Не удалось сохранить uv. Проверьте права на папку кэша.'
     )
     uv_bin="$cache/uv"
 fi
@@ -101,4 +111,7 @@ else
 fi
 "$uv_bin" sync "${sync_options[@]}" \
     || setup_error 'Не удалось подготовить окружение. Проверьте доступ к сети и свободное место.'
-exec .venv-setup/bin/reels setup
+if [[ ! -f .venv-setup/bin/reels || ! -x .venv-setup/bin/reels ]]; then
+    setup_error 'После установки не найден исполняемый файл Reels. Повторите установку в новой папке.'
+fi
+exec .venv-setup/bin/reels "${setup_args[@]}"

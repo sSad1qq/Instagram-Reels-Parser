@@ -53,10 +53,10 @@ class LauncherTests(unittest.TestCase):
         path.write_text("#!/bin/sh\n" + code)
         path.chmod(0o700)
 
-    def launch(self, answer: str = "") -> subprocess.CompletedProcess[str]:
+    def launch(self, answer: str = "", *args: str) -> subprocess.CompletedProcess[str]:
         self.launcher.write_text(self.script)
         return subprocess.run(
-            ["/bin/zsh", "-f", str(self.launcher)],
+            ["/bin/zsh", "-f", str(self.launcher), *args],
             env={
                 "HOME": str(self.home),
                 "PATH": "/usr/bin:/bin",
@@ -85,6 +85,39 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual((self.home / "start").read_text(), "setup\n")
         self.assertFalse((self.project / ".venv").exists())
         self.assertFalse((self.home / "url").exists())
+
+    def test_prepare_checks_installation_then_normal_launch_reuses_environment(self) -> None:
+        self.program(self.uv, FAKE_UV)
+        result = self.launch("", "--prepare")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("sync --locked --no-dev", (self.home / "sync").read_text())
+        self.assertEqual((self.home / "start").read_text(), "setup --check-installation\n")
+        marker = self.project / ".venv-setup/installed"
+        marker.touch()
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(marker.exists())
+        self.assertEqual((self.home / "start").read_text(), "setup --check-installation\nsetup\n")
+        self.assertFalse((self.home / "url").exists())
+
+    def test_rejects_all_other_arguments_before_installation(self) -> None:
+        self.program(self.uv, FAKE_UV)
+        for args in (("",), ("--check-installation",), ("--prepare", "--prepare"), ("--", "x")):
+            with self.subTest(args=args):
+                result = self.launch("да\n", *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("--prepare", result.stderr)
+        self.assertFalse((self.home / "sync").exists())
+        self.assertFalse((self.home / "start").exists())
+        self.assertFalse((self.home / "url").exists())
+
+    def test_failed_installation_cannot_open_wizard_or_report_success(self) -> None:
+        self.program(self.uv, FAKE_UV + "exit 1\n")
+        self.assertNotEqual(self.launch("", "--prepare").returncode, 0)
+        self.assertFalse((self.home / "start").exists())
+        self.program(self.uv, FAKE_UV + "echo 'exit 42' >> .venv-setup/bin/reels\n")
+        self.assertEqual(self.launch("", "--prepare").returncode, 42)
+        self.assertEqual((self.home / "start").read_text(), "setup --check-installation\n")
 
     def test_explicit_download_and_cache_for_intel(self) -> None:
         self.script = self.script.replace("echo arm64", "echo x86_64")

@@ -6,6 +6,20 @@ permissions:
   contents: read
 
 jobs:
+  installer:
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Проверить установку, обновление и откат на временных данных
+        run: |
+          /bin/zsh -fn "Install Reels.command"
+          /bin/zsh -fn "Настроить Reels.command"
+          python3 -I -m unittest discover -s tests -p test_installer.py -v
+          python3 -I -m unittest discover -s tests -p test_setup_launcher.py -v
+
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
