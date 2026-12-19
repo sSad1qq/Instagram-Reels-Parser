@@ -1,10 +1,13 @@
-"""Запуск в терминале на Mac. Каждый дочерний процесс открывает собственную БД."""
+"""Локальный запуск. Каждый дочерний процесс открывает собственную БД."""
 
 import json
+import os
 import signal
 import sqlite3
 import sys
+from collections.abc import Callable
 from contextlib import ExitStack
+from importlib import import_module
 from multiprocessing import get_context, parent_process
 from multiprocessing.process import BaseProcess
 from time import monotonic, sleep, time
@@ -19,6 +22,64 @@ from reels.runtime.config import Config, Location, Permissions
 from reels.runtime.locks import process_lock
 from reels.runtime.scheduler import Busy, tick
 from reels.runtime.workers import Worker
+
+WINDOWS_JOB = "REELS_WINDOWS_JOB"
+
+
+class WindowsJob:
+    """Мастер держит единственный постоянный дескриптор дерева процессов."""
+
+    def __init__(self) -> None:
+        self.name = "Local\\Reels-" + uuid4().hex
+        job = import_module("win32job")
+        self.events = import_module("win32event")
+        self.handle = job.CreateJobObject(None, self.name)
+        info = job.QueryInformationJobObject(self.handle, job.JobObjectExtendedLimitInformation)
+        info["BasicLimitInformation"]["LimitFlags"] |= job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        job.SetInformationJobObject(self.handle, job.JobObjectExtendedLimitInformation, info)
+        self.stop = self.events.CreateEvent(None, True, False, self.name + "-stop")
+
+    def request_stop(self) -> None:
+        self.events.SetEvent(self.stop)
+
+    def close(self) -> None:
+        job = import_module("win32job")
+        try:
+            # После аварии планировщика ещё могут работать Chrome, Playwright и обработчики.
+            job.TerminateJobObject(self.handle, 1)
+            deadline = monotonic() + 5
+            while True:
+                info = job.QueryInformationJobObject(
+                    self.handle, job.JobObjectBasicAccountingInformation
+                )
+                if not info["ActiveProcesses"]:
+                    return
+                if monotonic() >= deadline:
+                    raise ValueError("Windows ещё завершает процессы Reels. Повторите проверку.")
+                sleep(0.05)
+        finally:
+            self.stop.Close()
+            self.handle.Close()
+
+
+def _windows_stop() -> Callable[[int], bool] | None:
+    """Присоединяем сам Python до запуска работников, минуя оболочку venv."""
+    name = os.environ.pop(WINDOWS_JOB, None) if sys.platform == "win32" else None
+    if not name:
+        return None
+    job = import_module("win32job")
+    events = import_module("win32event")
+    handle = job.OpenJobObject(job.JOB_OBJECT_ASSIGN_PROCESS, False, name)
+    try:
+        job.AssignProcessToJobObject(handle, import_module("win32api").GetCurrentProcess())
+    finally:
+        handle.Close()
+    stop = events.OpenEvent(import_module("win32con").SYNCHRONIZE, False, name + "-stop")
+
+    def requested(milliseconds: int) -> bool:
+        return bool(events.WaitForSingleObject(stop, milliseconds) == events.WAIT_OBJECT_0)
+
+    return requested
 
 
 def _interrupt(signum: int, frame: FrameType | None) -> None:
@@ -117,6 +178,7 @@ def _stop(children: list[BaseProcess]) -> None:
 
 def supervise(loc: Location, permissions: Permissions) -> None:
     """Управляем только собственными дочерними процессами, без PID из файлов."""
+    stop = _windows_stop()
     run = uuid4().hex
     context = get_context("spawn")
     children: dict[str, BaseProcess] = {}
@@ -126,7 +188,7 @@ def supervise(loc: Location, permissions: Permissions) -> None:
     with process_lock(loc.data / "runtime-run.lock"), open_database(loc.database) as db:
         event(db, run, "run", "started")
         try:
-            while True:
+            while not (stop and stop(0)):
                 config = Config.load(loc.config)
                 enabled = config.enabled(permissions)
                 for name, child in list(children.items()):
@@ -159,7 +221,11 @@ def supervise(loc: Location, permissions: Permissions) -> None:
                         )
                         process.start()
                         children[name] = process
-                sleep(1)
+                if stop:
+                    if stop(1000):
+                        break
+                else:
+                    sleep(1)
         finally:
             _stop(list(children.values()))
             event(db, run, "run", "stopped")

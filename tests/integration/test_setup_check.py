@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from reels.adapters.sqlite.database import open_database
+from reels.private import make_private, private_mkdir
 from reels.runtime import setup_check
 from reels.runtime.bot import Settings
 from reels.runtime.cli import main
@@ -26,8 +27,17 @@ TRIAL = "private_trial"
 class InstallationCheckTests(unittest.TestCase):
     def setUp(self) -> None:
         self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
+        make_private(self.home, directory=True)
         self.root = self.home / "Папка данных"
         self.env = {"HOME": str(self.home), "REELS_HOME": str(self.root), "HF_HUB_OFFLINE": "1"}
+        if os.name == "nt":
+            self.env.update(
+                SYSTEMROOT=os.environ["SystemRoot"],
+                USERPROFILE=str(self.home),
+                LOCALAPPDATA=str(self.home),
+                PATH=os.environ["PATH"],
+                TEMP=str(self.home),
+            )
         self.enterContext(patch.dict(os.environ, self.env, clear=True))
         self.modules = self.enterContext(patch.object(setup_check, "import_module"))
         self.serve = self.enterContext(patch("reels.runtime.setup_web.serve"))
@@ -63,15 +73,15 @@ class InstallationCheckTests(unittest.TestCase):
 
     def test_real_environment_without_accounts_or_preexisting_data(self) -> None:
         result = subprocess.run(
-            [sys.executable, "-I", "-m", "reels", "setup", "--check-installation"],
+            [sys.executable, "-X", "utf8", "-I", "-m", "reels", "setup", "--check-installation"],
             env=self.env,
             cwd=self.home,
             timeout=30,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
         )
         packages = ["playwright", "numpy", "av", "PIL"]
-        if sys.platform == "darwin" and platform.machine() == "arm64":
+        if sys.platform == "win32" or (sys.platform == "darwin" and platform.machine() == "arm64"):
             packages.append("faster_whisper")
         installed = all(find_spec(name) for name in packages)
         self.assertEqual(result.returncode, 0 if installed else 1, result.stderr)
@@ -119,7 +129,7 @@ class InstallationCheckTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
 
     def test_schedule_without_database_and_invalid_settings(self) -> None:
-        self.root.mkdir()
+        private_mkdir(self.root)
         schedule = self.root / "runtime.toml"
         schedule.write_text("session_size = 3\n", encoding="utf-8")
         self.check()
@@ -128,7 +138,7 @@ class InstallationCheckTests(unittest.TestCase):
         self.assertFalse((self.root / "reels.sqlite3").exists())
 
     def test_recovery_hold_remains_in_place(self) -> None:
-        self.root.mkdir()
+        private_mkdir(self.root)
         with open_database(self.root / "reels.sqlite3") as db:
             db.execute("INSERT INTO recovery_hold VALUES(1, '2026', 12, NULL, NULL)")
         before = self.snapshot()
@@ -136,7 +146,7 @@ class InstallationCheckTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
 
     def test_broken_binding_cannot_create_a_new_database(self) -> None:
-        self.root.mkdir()
+        private_mkdir(self.root)
         binding = self.root / "telegram.json"
         Settings(TOKEN, OWNER, TRIAL).save(binding)
         self.assertIn("база", self.check(1))

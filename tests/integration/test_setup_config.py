@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from reels.adapters.sqlite.database import open_database, read_database
+from reels.private import is_private, make_private
 from reels.runtime.bot import Settings
 from reels.runtime.config import Config, Location
 from reels.runtime.locks import process_lock
@@ -33,6 +34,7 @@ AUTO = {
 class SetupConfigTests(unittest.TestCase):
     def setUp(self) -> None:
         self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
+        make_private(self.home, directory=True)
         self.enterContext(patch.dict(os.environ, {"REELS_HOME": str(self.home)}))
         self.binding = self.home / "telegram.json"
         self.loc = wizard_location()
@@ -56,7 +58,7 @@ class SetupConfigTests(unittest.TestCase):
         self.assertEqual(saved.timezone, "Europe/Berlin")
         self.assertEqual(saved.collect_at, ("09:15", "21:45"))
         self.assertEqual(saved.session_size, 5)
-        self.assertEqual(self.loc.config.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(is_private(self.loc.config))
         with read_database(self.loc.database) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM shows").fetchone()[0], 0)
         self.assertEqual(save_config(self.loc, saved, MANUAL), saved)
@@ -88,7 +90,7 @@ class SetupConfigTests(unittest.TestCase):
             self.assertIn(item, text)
         (backup,) = trial.data.glob("runtime.toml.*.bak")
         self.assertEqual(backup.read_bytes(), before)
-        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(is_private(backup))
         self.assertEqual(self.loc.config.read_bytes(), primary)
         self.assertEqual(self.binding.read_bytes(), original_binding)
         self.assertNotIn(Settings.load(self.binding).token, text)

@@ -14,6 +14,7 @@ from unittest.mock import patch
 from reels.runtime import setup_install as cli
 
 
+@unittest.skipIf(os.name == "nt", "Проверка кэша macOS. Windows проверяется отдельно.")
 class SetupInstallTests(unittest.TestCase):
     def setUp(self) -> None:
         self.home = Path(self.enterContext(TemporaryDirectory()))

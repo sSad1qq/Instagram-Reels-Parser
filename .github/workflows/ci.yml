@@ -20,6 +20,44 @@ jobs:
           python3 -I -m unittest discover -s tests -p test_installer.py -v
           python3 -I -m unittest discover -s tests -p test_setup_launcher.py -v
 
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      PYTHONUTF8: "1"
+      HF_HUB_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Сверить публичный EXE с исходниками
+        run: python windows/package.py --check
+      - name: Установить, обновить и откатить Reels в профиле с кириллицей
+        shell: powershell
+        run: ./windows/test-installer.ps1
+      - name: Проверить процессы Windows, ACL, SQLite и мастер
+        run: |
+          $suites = 'windows*','setup_check','setup_web','setup_config','bot','collector','database','recovery','media*'
+          foreach ($suite in $suites) {
+            & $env:REELS_PYTHON -X utf8 -I -m unittest discover -s tests -p "test_$suite.py" -v
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Пройти мастер в Chromium без реальных аккаунтов
+        env:
+          REELS_BROWSER_TESTS: "1"
+        run: |
+          & $env:REELS_PYTHON -X utf8 -I -m playwright install --only-shell chromium
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $env:REELS_PYTHON -X utf8 -I -m unittest discover -s tests -p test_setup_browser.py -v
+      - name: Установить опубликованную версию из main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          & "$env:RUNNER_TEMP\Тест Reels\Install Reels.exe" --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $app = "$env:LOCALAPPDATA\ReelsApp"
+          $active = (Get-Content "$app\active")[0]
+          if ((Get-Content "$app\v\$active\.ready") -ne $env:GITHUB_SHA) { throw 'Не установлена опубликованная версия' }
+
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10

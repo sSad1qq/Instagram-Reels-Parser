@@ -1,6 +1,8 @@
 """Явная проверка двух сохранённых входов без записи роликов и вызова модели."""
 
+import sys
 from pathlib import Path
+from time import sleep
 
 from reels.adapters.codex.cli import Codex
 from reels.application.judge import ExecutionError, Paused
@@ -11,6 +13,7 @@ def _instagram(root: Path, chrome: bool, *, login: bool = False) -> str:
     from reels.adapters.instagram.browser import (
         FEED,
         BrowserStopped,
+        ProfileBusy,
         chrome_login,
         chromium,
         open_page,
@@ -24,11 +27,19 @@ def _instagram(root: Path, chrome: bool, *, login: bool = False) -> str:
         with process_lock(root / "collector.lock"):
             if login:
                 chrome_login(profile)
-            with chromium(profile, chrome=chrome) as context:
-                snap = wait_card(open_page(context, FEED))
-                if snap.card.code and snap.card.authors and snap.data["ready"]:
-                    return "ok"
-                return "unconfirmed"
+            # После закрытия окна Chrome в Windows профиль не всегда свободен сразу.
+            attempts = 4 if login and sys.platform == "win32" else 1
+            for attempt in range(attempts):
+                try:
+                    with chromium(profile, chrome=chrome) as context:
+                        snap = wait_card(open_page(context, FEED))
+                        if snap.card.code and snap.card.authors and snap.data["ready"]:
+                            return "ok"
+                        return "unconfirmed"
+                except ProfileBusy:
+                    if attempt + 1 < attempts:
+                        sleep(0.5)
+            return "busy"
     except BrowserStopped as exc:
         return "login_required" if "вход" in str(exc).lower() else "unavailable"
     except ValueError:

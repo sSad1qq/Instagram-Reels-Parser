@@ -11,6 +11,7 @@ from reels.adapters.sqlite.database import open_database
 from reels.adapters.sqlite.storage import load_sample, save_sample
 from reels.adapters.synthetic import synthetic_observation
 from reels.application.probe import Sample
+from reels.private import is_private
 
 
 class DatabaseTests(unittest.TestCase):
@@ -61,7 +62,7 @@ class DatabaseTests(unittest.TestCase):
 
     def test_new_file_is_private_and_symlinks_are_rejected(self) -> None:
         with open_database(self.path):
-            self.assertEqual(self.path.stat().st_mode & 0o077, 0)
+            self.assertTrue(is_private(self.path))
         link = self.path.with_name("link.sqlite3")
         link.symlink_to(self.path)
         with self.assertRaises(ValueError), open_database(link):

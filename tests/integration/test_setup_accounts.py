@@ -15,6 +15,7 @@ from reels.adapters.codex.cli import Codex
 from reels.adapters.sqlite.database import open_database
 from reels.adapters.telegram.api import Telegram, TelegramError, Update
 from reels.application.media import ModelUnavailable
+from reels.private import is_private, private_mkdir
 from reels.runtime.bot import Settings
 from reels.runtime.config import Location
 from reels.runtime.locks import lock_active, process_lock
@@ -28,7 +29,7 @@ class SetupAccountsTests(unittest.TestCase):
     def setUp(self) -> None:
         self.folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.root = self.folder / "Профиль Reels"
-        self.root.mkdir()
+        private_mkdir(self.root)
         self.loc = Location(self.root, None)
         self.binding = self.root / "telegram.json"
         self.db = self.root / "reels.sqlite3"
@@ -96,7 +97,7 @@ class SetupAccountsTests(unittest.TestCase):
         self.assertEqual(links, ["https://t.me/test_bot?start=PAIR"])
         self.assertEqual(output.getvalue(), "")
         self.assertEqual(self.binding.read_bytes(), saved)
-        self.assertEqual(self.binding.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(is_private(self.binding))
         self.assertEqual(Settings.load(self.binding), Settings(_TOKEN, 44, None))
         for private in (_TOKEN, "PAIR"):
             self.assertNotIn(private.encode(), self.db.read_bytes())
@@ -144,11 +145,12 @@ class SetupAccountsTests(unittest.TestCase):
         self.assertFalse(self.binding.exists())
 
 
+@unittest.skipIf(os.name == "nt", "Для заглушки нужен /bin/sh. Windows проверяется отдельно.")
 class SetupCodexTests(unittest.TestCase):
     def setUp(self) -> None:
         self.folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.root = self.folder / "Reels data"
-        self.root.mkdir()
+        private_mkdir(self.root)
         self.loc = Location(self.root, None)
         self.global_home = self.folder / "global"
         self.global_home.mkdir()

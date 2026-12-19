@@ -25,3 +25,7 @@ data/
 # Локальная сборка браузерного каталога
 viewer/node_modules/
 viewer/test-results/
+
+# Сборка установщика Windows
+/windows/bin/
+/windows/obj/

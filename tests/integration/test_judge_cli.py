@@ -15,6 +15,7 @@ from reels.application.collector import Artifact
 from reels.application.judge import MODEL, Candidate, ExecutionError, Paused
 from reels.application.media import Transcript
 from reels.domain.preferences import InteractionGuide
+from reels.private import is_private, private_mkdir
 
 
 class CodexTests(unittest.TestCase):
@@ -52,10 +53,11 @@ class CodexTests(unittest.TestCase):
         ):
             self.client.check_login()
 
+    @unittest.skipIf(os.name == "nt", "Проверка параметров sandbox-exec")
     def test_linked_account_used_for_both_login_and_analysis_even_without_credentials(self) -> None:
         (self.data / "codex.linked").touch(mode=0o600)
         dedicated = self.data.with_name(self.data.name + "-codex")
-        dedicated.mkdir(mode=0o700)
+        private_mkdir(dedicated)
         with (
             patch.dict(os.environ, {"CODEX_HOME": str(self.home / "other")}),
             patch("sys.platform", "darwin"),
@@ -100,7 +102,7 @@ class CodexTests(unittest.TestCase):
             root: Path, work: Path, args: list[str], prompt: bytes, *, home: Path | None = None
         ) -> tuple[int, bytes, bytes]:
             seen.append(work)
-            self.assertEqual(work.stat().st_mode & 0o077, 0)
+            self.assertTrue(is_private(work, directory=True))
             self.assertFalse(work.is_relative_to(self.data))
             self.assertEqual(root, self.data)
             self.assertEqual({p.name for p in work.iterdir()}, {"schema.json", "1.jpg", "2.jpg"})
@@ -203,9 +205,13 @@ class CodexTests(unittest.TestCase):
             self.assertEqual((code, out), (0, b"allowed"))
 
     def test_unsupported_sandbox_fails_closed(self) -> None:
-        with patch("sys.platform", "linux"), self.assertRaisesRegex(ValueError, "Mac"):
+        with (
+            patch("reels.adapters.codex.cli.sys.platform", "linux"),
+            self.assertRaisesRegex(ValueError, "Mac"),
+        ):
             self.client.check_login()
 
+    @unittest.skipIf(os.name == "nt", "В Windows используется Job Object")
     def test_timeout_kills_the_process_group(self) -> None:
         with (
             patch("reels.adapters.codex.cli._command", return_value=(["fake"], {})),

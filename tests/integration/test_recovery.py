@@ -27,6 +27,7 @@ from reels.adapters.sqlite.recovery import confirm, status
 from reels.adapters.sqlite.runtime import calls, next_session, reserve, schedule
 from reels.application.jobs import JobSpec, LeaseLost
 from reels.application.media import FRAME_VECTOR_SIZE, pack_vector
+from reels.private import is_private
 from reels.runtime.bot import Settings
 from reels.runtime.cli import main
 from reels.runtime.config import Config, Location, Permissions
@@ -331,11 +332,11 @@ class RecoveryTests(PreferenceFixture):
         self.assertFalse((self.restored.root / "reels.sqlite3").exists())
         self.assertFalse(self.restored.config.exists())
         for root in (self.archive, self.restored.root):
-            self.assertEqual(root.stat().st_mode & 0o077, 0)
+            self.assertTrue(is_private(root, directory=True))
             for path in root.rglob("*"):
                 if path.is_file():
                     self.assertNotIn(b"SECRET", path.read_bytes())
-                    self.assertEqual(path.stat().st_mode & 0o077, 0)
+                    self.assertTrue(is_private(path))
         with self.assertRaises(ValueError), open_database(self.archive / "snapshot.sqlite3"):
             self.fail("Открыт архив для записи")
         with self.assertRaises(ValueError):

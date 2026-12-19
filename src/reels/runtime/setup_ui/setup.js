@@ -59,6 +59,11 @@ function addTime(value = "") {
 }
 
 function init() {
+  const windows = state.platform === "windows";
+  el("platform").textContent = windows ? "для Windows" : "для Mac";
+  el("closeKey").textContent = windows ? "Alt + F4" : "⌘ Q";
+  const size = windows ? 132 : 115;
+  el("cliHint").textContent = `При входе мастер установит Codex CLI из официального релиза OpenAI (около ${size} МБ).`;
   const cfg = state.config;
   const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const zone = state.existing || !state.zones.includes(local) ? cfg.timezone : local;
@@ -129,7 +134,6 @@ function render() {
   el("switch").hidden = !s.speech || !s.linked;
   el("codex").textContent = s.linked ? "Использовать мой профиль" : "Войти через ChatGPT";
   el("cliHint").hidden = s.cli;
-  el("cliHint").textContent = "При входе мастер установит Codex CLI из официального релиза OpenAI (около 115 МБ).";
   if (page === 4) finish();
   showError(s.error);
   if (s.task) el("progress").scrollIntoView({block: "nearest"});
@@ -155,7 +159,7 @@ async function request(action, data = {}) {
       headers: {"Content-Type": "application/json", "X-Reels-Setup": key || ""},
       body: JSON.stringify(data),
     });
-    if (response.status === 403) throw new Error("Ссылка недействительна. Откройте личную ссылку из Терминала.");
+    if (response.status === 403) throw new Error("Ссылка недействительна. Откройте личную ссылку из окна запуска.");
     if (response.status === 409) throw new Error((await response.json()).error);
     if (!response.ok) throw new Error("Повторите действие или перезапустите мастер.");
     state = await response.json();
@@ -164,7 +168,7 @@ async function request(action, data = {}) {
     render();
   } catch (e) {
     el("loading").hidden = true;
-    showError(e instanceof TypeError ? "Нет связи с мастером. Проверьте окно Терминала и откройте мастер заново." : e.message);
+    showError(e instanceof TypeError ? "Нет связи с мастером. Проверьте окно запуска и откройте мастер заново." : e.message);
   } finally {
     pending = false;
     if (state?.task || state?.running) timer = setTimeout(() => request("state"), state.task ? 700 : 4000);

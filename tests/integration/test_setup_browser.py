@@ -10,6 +10,7 @@ from threading import Event, Thread
 from unittest.mock import patch
 
 from reels.adapters.sqlite.database import open_database
+from reels.private import make_private, private_mkdir
 from reels.runtime import setup_accounts, setup_install
 from reels.runtime import setup_web as web
 from reels.runtime.bot import Settings
@@ -24,7 +25,8 @@ class SetupBrowserTests(unittest.TestCase):
         from playwright.sync_api import sync_playwright
 
         home = Path(self.enterContext(TemporaryDirectory())).resolve()
-        self.loc = Location(home, None)
+        private_mkdir(home / "data")
+        self.loc = Location(home / "data", None)
         self.server = self.enterContext(web.LocalServer(web.Wizard(self.loc)))
         thread = Thread(target=self.server.serve_forever, args=(0.02,), daemon=True)
         thread.start()
@@ -68,7 +70,9 @@ class SetupBrowserTests(unittest.TestCase):
         Settings(token, 123, None).save(loc.root / "telegram.json")
 
     def link(self, loc: Location, **kwargs: object) -> None:
-        (loc.root / "codex.linked").touch(mode=0o600)
+        marker = loc.root / "codex.linked"
+        marker.touch(mode=0o600)
+        make_private(marker)
 
     def active(self, data: Path) -> dict[str, bool]:
         return dict.fromkeys(("run", *WORKERS), self.server.wizard.process is not None)
@@ -76,6 +80,11 @@ class SetupBrowserTests(unittest.TestCase):
     def accounts(self) -> None:
         p = self.page
         p.locator("#login").wait_for()
+        windows = os.name == "nt"
+        self.assertEqual(
+            p.locator("#platform").text_content(), "для Windows" if windows else "для Mac"
+        )
+        self.assertEqual(p.locator("#closeKey").text_content(), "Alt + F4" if windows else "⌘ Q")
         self.assertNotIn(self.server.key, p.url)
         p.locator("#login").click()
         p.locator("#token").fill("fake-value")

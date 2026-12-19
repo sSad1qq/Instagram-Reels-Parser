@@ -21,6 +21,7 @@ from reels.application.collector import Capture, CollectionPaused, Limits, Media
 from reels.application.jobs import JobSpec
 from reels.application.probe import FRAME_COUNT, Media, Sample
 from reels.domain.observation import Metric
+from reels.private import is_private
 
 
 def example(session: str = "first", code: str = "Ab11") -> Capture:
@@ -99,7 +100,7 @@ class CollectorTests(unittest.TestCase):
                 self.assertEqual(file.number, src.number)
                 self.assertEqual(file.time_ms, src.time_ms)
                 self.assertEqual(path.read_bytes(), src.data)
-                self.assertEqual(path.stat().st_mode & 0o077, 0)
+                self.assertTrue(is_private(path))
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_skip_has_only_position_and_reason(self) -> None:

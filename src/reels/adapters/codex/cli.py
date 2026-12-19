@@ -1,5 +1,6 @@
-"""Один вызов на Mac. Проверка входа и анализ используют одно окружение без API-ключей."""
+"""Проверка входа и оценка на Mac и Windows без API-ключей в окружении."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -16,6 +17,56 @@ from reels.adapters.codex.contract import (
     SCHEMA,
 )
 from reels.application.judge import Candidate, ExecutionError, Paused
+from reels.private import is_link, is_private, make_private
+
+WINDOWS_VERSION = "0.177.4"
+WINDOWS_BINARY_SHA256 = "a7e945068d6eee4c2f6ffbaf0e7532fb1f2fbee787f87c967c0303d81a19b03b"
+
+
+def windows_binary() -> Path:
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    if not base.is_absolute():
+        raise ValueError("Для кэша Codex нужен абсолютный путь.")
+    return base / "instagram-reels-parser-cache" / f"codex-{WINDOWS_VERSION}" / "codex.exe"
+
+
+def executable() -> str | None:
+    if sys.platform != "win32":
+        return shutil.which("codex")
+    # Не запускаем оболочки .cmd и программы из текущего каталога Windows.
+    binary = windows_binary()
+    try:
+        if (
+            is_link(binary.parent.parent)
+            or not is_private(binary.parent, directory=True)
+            or is_link(binary)
+            or not binary.is_file()
+        ):
+            return None
+        with binary.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() == WINDOWS_BINARY_SHA256:
+                return str(binary)
+    except OSError:
+        return None
+    return None
+
+
+def windows_env(work: Path, profile: Path) -> dict[str, str]:
+    """CLI видит отдельный профиль. Не наследуем ключи, настройки прокси и пути Reels."""
+    system = Path(os.environ["SystemRoot"])
+    return {
+        "SystemRoot": str(system),
+        "WINDIR": str(system),
+        "PATH": str(system / "System32"),
+        "TEMP": str(work),
+        "TMP": str(work),
+        "HOME": str(work),
+        "USERPROFILE": str(work),
+        "LOCALAPPDATA": str(work),
+        "APPDATA": str(work),
+        "CODEX_HOME": str(profile),
+    }
+
 
 # read-only самого CLI ограничивает запись команд, но не чтение данных приложения.
 # Системное ограничение наследуют также дочерние процессы. Пути передаём параметрами.
@@ -52,14 +103,13 @@ def parser_home(root: Path) -> Path:
     path = root.with_name(root.name + "-codex")
     default = Path.home() / ".codex"
     global_home = Path(os.environ.get("CODEX_HOME", default)).expanduser().resolve()
-    if path.is_symlink() or path in (global_home, default.resolve()):
+    if is_link(path) or path in (global_home, default.resolve()):
         raise ValueError("Для входа нужен отдельный каталог Codex без символической ссылки")
     if path.exists():
-        info = path.lstat()
-        if not path.is_dir() or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise ValueError("Для профиля Codex нужен личный каталог с правами 700")
+        if not is_private(path, directory=True):
+            raise ValueError("Доступ к профилю Codex должен быть только у владельца")
         for name in ("config.toml", "auth.json"):
-            if (path / name).is_symlink():
+            if is_link(path / name):
                 raise ValueError("Файлы профиля Codex не должны быть ссылками")
     return path
 
@@ -67,12 +117,21 @@ def parser_home(root: Path) -> Path:
 def _command(
     root: Path, work: Path, login: bool, profile: Path | None = None
 ) -> tuple[list[str], dict[str, str]]:
+    if sys.platform == "win32":
+        if not profile:
+            raise ValueError("Сначала подключите личный профиль Codex в мастере Reels.")
+        if work.is_relative_to(root) or profile.resolve().is_relative_to(root):
+            raise ValueError("Хранилище Reels должно быть отдельно от Codex и временных файлов")
+        binary = executable()
+        if not binary or Path(binary).resolve().is_relative_to(root):
+            raise ValueError("Не найден проверенный Codex CLI. Повторите установку в мастере.")
+        return [binary], windows_env(work, profile)
     if sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").is_file():
-        raise ValueError("Для изолированной оценки нужен Mac с sandbox-exec")
-    executable = shutil.which("codex")
-    if not executable:
+        raise ValueError("Для оценки нужен Mac с sandbox-exec или Windows x64")
+    binary = executable()
+    if not binary:
         raise ValueError("Не найден Codex CLI")
-    cli = Path(executable).resolve()
+    cli = Path(binary).resolve()
     # npm ставит обёртку в @openai/codex/bin и платформенный пакет рядом с ней.
     package = cli.parent.parent if cli.name == "codex.js" else cli
     node = Path(shutil.which("node") or "/usr/bin/false").resolve()
@@ -96,7 +155,7 @@ def _command(
         f"CODEX={codex}",
         "-p",
         _PROFILE + (_LOGIN if login else ""),
-        executable,
+        binary,
     ]
     env = {
         "HOME": str(work),
@@ -120,6 +179,10 @@ def _run(
     command, env = _command(root, work, login, home)
     if home is not None:
         command.extend(["-c", 'cli_auth_credentials_store="file"'])
+    if sys.platform == "win32":
+        from reels.adapters.codex.windows import run
+
+        return run(root, work, command + options, env, prompt, login=login)
     try:
         with subprocess.Popen(
             command + options,
@@ -202,6 +265,7 @@ class Codex:
 
     def check_login(self) -> None:
         with TemporaryDirectory() as temp:
+            make_private(Path(temp), directory=True)
             code, out, err = _run(
                 self.root, Path(temp).resolve(), ["login", "status"], login=True, home=self.home
             )
@@ -213,6 +277,7 @@ class Codex:
             work = Path(temp).resolve()
             if work.is_relative_to(self.root) or any((p / ".git").exists() for p in work.parents):
                 raise ValueError("Для временных файлов Codex нужен отдельный каталог вне Git")
+            make_private(work, directory=True)
             schema, instructions = SCHEMA, INSTRUCTIONS
             if candidate.guide is not None:
                 schema = INTERACTION_SCHEMA
@@ -249,6 +314,20 @@ class Codex:
             ]
             for feature in _DISABLED:
                 args.extend(["--disable", feature])
+            if sys.platform == "win32":
+                args.extend(["--ignore-rules", "-c", 'approval_policy="never"'])
+                for feature in (
+                    "unified_exec",
+                    "code_mode",
+                    "code_mode_host",
+                    "browser_use",
+                    "browser_use_external",
+                    "multi_agent_v2",
+                    "request_permissions_tool",
+                    "config_tools",
+                    "remote_plugin",
+                ):
+                    args.extend(["--disable", feature])
             for frame, data in zip(candidate.frames, images, strict=True):
                 name = f"{frame.number}.jpg"
                 (work / name).write_bytes(data)
@@ -258,6 +337,6 @@ class Codex:
             if code:
                 _failure(out, err)
             path = work / "result.json"
-            if path.is_symlink() or not path.is_file() or path.stat().st_size > 32768:
+            if is_link(path) or not path.is_file() or path.stat().st_size > 32768:
                 raise ExecutionError
             return path.read_bytes()

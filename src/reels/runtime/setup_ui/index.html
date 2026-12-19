@@ -16,7 +16,7 @@
         <rect x="11" y="7" width="27" height="27" rx="8" fill="currentColor"/>
         <path d="M21 15 30 20.5 21 26Z" fill="#133733" stroke="#133733" stroke-linejoin="round" stroke-width="2"/>
       </svg>
-      Reels <span>для Mac</span>
+      Reels <span id="platform"></span>
     </div>
     <ol aria-label="Ход настройки">
       <li>Instagram</li>
@@ -44,7 +44,7 @@
   <article>
     <header>
       <span id="counter">Подключение…</span>
-      <span class="local"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>На этом Mac</span>
+      <span class="local"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>На этом компьютере</span>
     </header>
     <div id="busy" hidden role="status">Уже работает другой процесс Reels. Остановите его, затем <button class="link" id="reload">обновите страницу</button>. Мастер не отключает работающего бота.</div>
     <div id="loading" class="loading"></div>
@@ -54,7 +54,7 @@
         <p>Парсер будет собирать ролики из вашей ленты Reels в отдельном профиле Google Chrome.</p>
         <div class="steps">
           <div><b>1</b><div><strong>Откройте окно входа</strong><p>Введите пароль и код подтверждения только на сайте Instagram.</p></div></div>
-          <div><b>2</b><div><strong>Дождитесь ленты и нажмите <kbd>⌘ Q</kbd></strong><p>Завершите именно тот Chrome, который открыл мастер. Затем он сам проверит доступ к ленте.</p></div></div>
+          <div><b>2</b><div><strong>Дождитесь ленты и нажмите <kbd id="closeKey">⌘ Q</kbd></strong><p>Закройте отдельное окно Chrome, которое открыл мастер. Затем мастер проверит доступ к ленте.</p></div></div>
         </div>
         <p class="note">Во время проверки ролики не записываются.</p>
         <div class="actions">
@@ -69,9 +69,9 @@
           <p>Создайте отдельного бота. В чате с <a href="https://t.me/BotFather" target="_blank" rel="noreferrer">@BotFather</a> отправьте <code>/newbot</code>, выберите имя и скопируйте токен.</p>
           <label for="token">Токен бота</label>
           <input type="password" id="token" autocomplete="off" spellcheck="false" maxlength="160" placeholder="Вставьте токен от BotFather">
-          <p class="note">Токен сохранится на этом Mac после подтверждения чата. Никому не передавайте токен и ссылку для привязки.</p>
+          <p class="note">Токен сохранится на этом компьютере после подтверждения чата. Никому не передавайте токен и ссылку для привязки.</p>
         </div>
-        <p id="oldBot" hidden>На этом Mac уже есть привязанный чат. Проверим подключение к вашему боту. Повторно вводить токен не нужно.</p>
+        <p id="oldBot" hidden>На этом компьютере уже есть привязанный чат. Проверим подключение к вашему боту. Повторно вводить токен не нужно.</p>
         <div class="actions">
           <button id="pair" class="primary">Привязать чат</button>
           <button data-back>Назад</button>
@@ -81,7 +81,7 @@
         <h1 tabindex="-1">Ваш аккаунт Codex</h1>
         <p>Codex сможет оценивать ролики по вашим примерам. В окне ChatGPT проверьте, что выбрали свой аккаунт. Его лимиты будут использоваться для оценки.</p>
         <div id="supported">
-          <p class="box">У Reels свой профиль Codex на этом Mac. Вход в других приложениях останется прежним. Пароль и ключ API мастеру не нужны.</p>
+          <p class="box">У Reels свой профиль Codex на этом компьютере. Вход в других приложениях останется прежним. Пароль и ключ API мастеру не нужны.</p>
           <p id="cliHint" class="note"></p>
           <p class="note">Для анализа мастер загрузит модель распознавания речи (около 484 МБ).</p>
         </div>
@@ -95,7 +95,7 @@
       </section>
       <section hidden>
         <h1 tabindex="-1">Когда собирать Reels?</h1>
-        <p>Выберите время ежедневных сеансов. Mac должен быть включён и не спать.</p>
+        <p>Выберите время ежедневных сеансов. Компьютер должен быть включён и не спать.</p>
         <form id="schedule">
           <div class="grid">
             <div><label for="zone">Часовой пояс</label><select id="zone" required></select></div>
@@ -142,7 +142,7 @@
         <div id="live" hidden>
           <p class="box" id="counts" aria-live="polite"></p>
           <p>Напишите боту <code>/status</code>. Когда появятся ролики, отправьте <code>/review reels</code> и оцените первые примеры.</p>
-          <p class="note">Оставьте Терминал открытым. Вкладку можно закрыть. Чтобы остановить парсер, нажмите кнопку ниже или Ctrl+C в Терминале.</p>
+          <p class="note">Оставьте окно запуска открытым. Вкладку можно закрыть. Чтобы остановить парсер, нажмите кнопку ниже или Ctrl+C в окне запуска.</p>
           <div class="actions"><button id="stop">Остановить парсер</button></div>
         </div>
       </section>

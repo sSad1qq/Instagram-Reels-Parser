@@ -27,8 +27,8 @@ class Status:
 
 def judge_notice(reason: str) -> str:
     if reason == "quota_exhausted":
-        return "Лимит Codex исчерпан. Очередь сохранена. После сброса проверь один ролик на Mac."
-    return "Для оценки нужен вход в Codex через ChatGPT на Mac. Очередь сохранена."
+        return "Лимит Codex исчерпан. Очередь сохранена. После сброса проверь один ролик."
+    return "Для оценки нужен вход в Codex через ChatGPT на компьютере. Очередь сохранена."
 
 
 def source_message(reason: str) -> str:

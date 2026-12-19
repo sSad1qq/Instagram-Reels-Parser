@@ -12,6 +12,7 @@ from unittest.mock import patch
 from reels.adapters.sqlite.control import collection_enabled, next_offset, process_update
 from reels.adapters.sqlite.database import open_database
 from reels.adapters.telegram.api import Telegram, TelegramError, TemporaryError, Update
+from reels.private import is_private, make_private
 from reels.runtime.bot import Settings, bot, poll
 from reels.runtime.locks import process_lock
 
@@ -36,6 +37,7 @@ class TelegramTests(unittest.TestCase):
     def setUp(self) -> None:
         self.api = Telegram(TOKEN)
         self.root = Path(self.enterContext(TemporaryDirectory()))
+        make_private(self.root, directory=True)
         self.enterContext(patch.dict(os.environ, {"REELS_HOME": str(self.root)}))
         self.config = self.root / "telegram.json"
         self.path = self.root / "reels.sqlite3"
@@ -64,7 +66,7 @@ class TelegramTests(unittest.TestCase):
         self.assertIn("https://t.me/sample_bot?start=PAIR", output.getvalue())
         self.assertNotIn(TOKEN, output.getvalue())
         self.assertEqual(post.call_args_list[2].args[1]["offset"], 4)
-        self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(is_private(self.config))
         self.assertEqual(Settings.load(self.config), Settings(TOKEN, OWNER, "example"))
         self.assertNotIn(TOKEN, repr(self.settings))
         self.assertFalse(self.path.exists())
@@ -99,10 +101,11 @@ class TelegramTests(unittest.TestCase):
         link.symlink_to(self.config)
         with self.assertRaises(ValueError):
             Settings.load(link)
-        self.config.chmod(0o644)
-        with self.assertRaisesRegex(ValueError, "600"):
-            bot("run", None)
-        self.config.chmod(0o600)
+        if os.name != "nt":  # Изменённую ACL Windows проверяет test_windows_files.
+            self.config.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "600"):
+                bot("run", None)
+            self.config.chmod(0o600)
         for broken in (TOKEN, json.dumps({"token": TOKEN, "owner": True, "trial": None})):
             self.config.write_text(broken)
             with self.assertRaises(ValueError) as caught:
