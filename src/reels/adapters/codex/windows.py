@@ -83,7 +83,9 @@ def _start(
         )
         basic["ActiveProcessLimit"] = 1  # Не разрешаем запуск оболочки и других процессов.
         job.SetInformationJobObject(group, kind, limits)
-        flags = 0x08000000 | 0x400 | 0x4  # NO_WINDOW, UNICODE_ENVIRONMENT, SUSPENDED
+        # CREATE_NO_WINDOW создаёт консоль, недоступную ограниченному токену.
+        # У CLI уже есть все три потока. Дополнительная консоль ему не нужна.
+        flags = 0x8 | 0x400 | 0x4  # DETACHED_PROCESS, UNICODE_ENVIRONMENT, SUSPENDED
         child, thread, _, _ = process.CreateProcessAsUser(
             token,
             args[0],

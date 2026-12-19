@@ -197,6 +197,9 @@ class WindowsCodexTests(unittest.TestCase):
         job.AssignProcessToJobObject.assert_called_once_with(
             job.CreateJobObject.return_value, child
         )
+        flags = proc.CreateProcessAsUser.call_args.args[6]
+        self.assertTrue(flags & 0x8)
+        self.assertFalse(flags & 0x08000000)
         proc.ResumeThread.assert_called_once_with(thread)
         api.TerminateProcess.assert_called_once_with(child, 1)
         job.CreateJobObject.return_value.Close.assert_called_once()
