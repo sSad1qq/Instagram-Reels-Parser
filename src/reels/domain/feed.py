@@ -5,7 +5,9 @@ from typing import Literal
 
 from reels.domain.preferences import MIN_SCENE_MARGIN, Decision, Example, Vector, compare_scene
 
-type Action = Literal["ignored", "skip", "explore", "normal", "match", "fallback"]
+type Action = Literal[
+    "ignored", "skip", "explore", "normal", "match", "fallback", "approved", "rejected"
+]
 type Tail = Literal["none", "end", "limit", "stalled", "changed", "unavailable"]
 
 # Доля проб считается среди отклонённых сцен, а не среди всех показов.

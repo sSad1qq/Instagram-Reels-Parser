@@ -7,6 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from reels.adapters.artifacts import verify_file
+from reels.adapters.codex.contract import validate
 from reels.adapters.instagram.fields import reel_code
 from reels.adapters.sqlite.collector import artifacts, manifest
 from reels.adapters.sqlite.database import transaction
@@ -14,7 +15,7 @@ from reels.adapters.sqlite.feedback import Feedback
 from reels.adapters.sqlite.jobs import JobQueue
 from reels.adapters.sqlite.preferences import candidate_examples, candidate_guide, current_version
 from reels.application.jobs import Job, JobSpec, Lease
-from reels.application.judge import ANALYSIS_VERSION, Candidate, Verdict
+from reels.application.judge import ANALYSIS_VERSION, Candidate, InvalidAnswer, Verdict
 from reels.application.media import SPEECH_VERSION, InvalidCapture, Segment, Transcript, speech_spec
 from reels.application.probe import FRAME_COUNT
 from reels.domain.preferences import ENGLISH_RULES, INNUENDO_RULE_VERSION
@@ -109,6 +110,43 @@ def request_judgment(queue: JobQueue, spec: JobSpec) -> Job:
             )
             return queue.get(job.id)
         return job
+
+
+def checked_verdict(
+    db: sqlite3.Connection, spec: JobSpec, candidate: Candidate, version: int, decision: str
+) -> tuple[int, Verdict]:
+    """Перед действием сверяем сохранённое решение с исходным пакетом."""
+    inputs = spec.encoded_inputs()
+    # Номер последнего задания не определяет актуальность. Пакет мог измениться и вернуться.
+    saved = db.execute(
+        """SELECT r.* FROM jobs j JOIN judgments r ON r.job_id = j.id
+           JOIN judge_calls l ON l.job_id = j.id AND l.claim_no = j.claim_no
+           WHERE j.stage = 'judge' AND j.reel_code = ? AND j.input_hash = ? AND j.inputs = ?
+             AND j.state = 'done' AND j.result_id = CAST(j.id AS TEXT) AND l.outcome = 'accepted'
+             AND r.version_id = ? AND r.capture_id = ? AND r.decision = ?""",
+        (
+            spec.reel_code,
+            sha256(inputs.encode()).hexdigest(),
+            inputs,
+            version,
+            spec.inputs["capture"],
+            decision,
+        ),
+    ).fetchone()
+    if not saved:
+        raise Stale
+    response: dict[str, object] = {
+        "reel_code": spec.reel_code,
+        "decision": saved["decision"],
+        "reason": saved["reason"],
+        **{key: json.loads(saved[key]) for key in ("frames", "quotes", "missing")},
+    }
+    if saved["interaction"] is not None or saved["adult_flirt"] is not None:
+        if saved["adult_flirt"] not in (0, 1):
+            raise InvalidAnswer
+        response.update(interaction=saved["interaction"], adult_flirt=bool(saved["adult_flirt"]))
+    verdict = validate(json.dumps(response, ensure_ascii=False).encode(), candidate, stored=True)
+    return int(saved["job_id"]), verdict
 
 
 def has_saved_verdict(db: sqlite3.Connection, owner: int, show: int, model: str) -> bool:

@@ -28,6 +28,8 @@ class Permissions:
     apply_cleanup: bool = False
     adapt_feed: bool = False
     auto_dialogues: bool = False
+    apply_interests: bool = False
+    reject_mismatches: bool = False
 
 
 @dataclass(frozen=True)

@@ -12,6 +12,23 @@ from reels.runtime.scheduler import Busy, status, tick
 from reels.runtime.supervisor import _interrupt, supervise, worker_loop
 
 
+def feed_options(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--adapt-feed", action="store_true", help="настраивать просмотр ленты по оценкам"
+    )
+    command.add_argument(
+        "--apply-interests",
+        action="store_true",
+        help="нажимать кнопки интереса в меню Reels по явным оценкам владельца",
+    )
+    command.add_argument(
+        "--reject-mismatches",
+        action="store_true",
+        help="с --adapt-feed и --apply-interests автоматически отмечать «Не интересно» "
+        "в режиме english-innuendo при метке ИИ, речи на другом языке или вердикте Codex «мимо»",
+    )
+
+
 def runtime_commands(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("demo", help="пройти от вымышленного показа до карточки без сети")
@@ -38,9 +55,7 @@ def runtime_commands(parser: argparse.ArgumentParser) -> None:
             "--apply-cleanup", action="store_true", help="разрешить удаление файлов"
         )
     for command in (run, worker):
-        command.add_argument(
-            "--adapt-feed", action="store_true", help="настраивать просмотр ленты по оценкам"
-        )
+        feed_options(command)
         command.add_argument("--collect", action="store_true", help="разрешить запуск Instagram")
         command.add_argument("--use-codex", action="store_true", help="разрешить вызовы модели")
         command.add_argument("--poll", action="store_true", help="разрешить опрос и ответы бота")
@@ -68,11 +83,19 @@ def _execute(args: argparse.Namespace) -> dict[str, object] | None:
         collect=getattr(args, "collect", False),
         adapt_feed=getattr(args, "adapt_feed", False),
         auto_dialogues=getattr(args, "auto_dialogues", False),
+        apply_interests=getattr(args, "apply_interests", False),
+        reject_mismatches=getattr(args, "reject_mismatches", False),
         use_codex=getattr(args, "use_codex", False),
         poll=getattr(args, "poll", False),
         send=getattr(args, "send", False),
         apply_cleanup=getattr(args, "apply_cleanup", False),
     )
+    if permissions.reject_mismatches and not (
+        permissions.collect and permissions.adapt_feed and permissions.apply_interests
+    ):
+        raise ValueError("Для --reject-mismatches нужны --collect --adapt-feed --apply-interests")
+    if permissions.apply_interests and not permissions.adapt_feed:
+        raise ValueError("Для --apply-interests требуется --adapt-feed")
     if permissions.auto_dialogues and not (
         permissions.send
         and permissions.use_codex

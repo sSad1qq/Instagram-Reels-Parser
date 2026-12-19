@@ -23,10 +23,19 @@ class Preview(Protocol):
 
 
 @dataclass(frozen=True)
+class OwnerVote:
+    positive: bool
+    claim: Callable[[], bool] | None = None
+    finish: Callable[[str], None] | None = None
+
+
+@dataclass(frozen=True)
 class AdaptivePreview:
     policy: FeedPolicy
     vector: Callable[[bytes], Vector | None]
     preview: Preview
+    vote: Callable[[str], OwnerVote | None] | None = None
+    dismiss: Callable[[str, str], OwnerVote | None] | None = None
 
 
 class CollectionPaused(Exception):

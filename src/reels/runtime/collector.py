@@ -13,6 +13,7 @@ from reels.adapters.instagram.browser import BrowserStopped
 from reels.adapters.instagram.collector import instagram
 from reels.adapters.sqlite.collector import CollectorStore
 from reels.adapters.sqlite.database import open_database
+from reels.adapters.sqlite.interests import Interests
 from reels.adapters.sqlite.preferences import english_examples, load_policy
 from reels.application.collector import (
     CLIP_SECONDS,
@@ -21,6 +22,7 @@ from reels.application.collector import (
     CollectionPaused,
     Limits,
     ManualPause,
+    OwnerVote,
     Preview,
     PreviewUnavailable,
 )
@@ -32,7 +34,12 @@ from reels.runtime.paths import trial_directory
 
 
 def feed_preview(
-    db: sqlite3.Connection, location: Location, *, adapt_feed: bool = False
+    db: sqlite3.Connection,
+    location: Location,
+    *,
+    adapt_feed: bool = False,
+    apply_interests: bool = False,
+    reject_mismatches: bool = False,
 ) -> Preview | AdaptivePreview | None:
     # Без настроенного отбора сборщик по-прежнему работает без Telegram и media.
     if (
@@ -55,7 +62,38 @@ def feed_preview(
     except ImportError as exc:
         raise PreviewUnavailable("Для проверки английской речи нужны зависимости media") from exc
     preview = EnglishPreview(examples)
-    return AdaptivePreview(policy, preview.vector, preview) if policy else preview
+    if not policy:
+        return preview
+    interests = Interests(db, owner)
+
+    def vote(code: str) -> OwnerVote | None:
+        item = interests.vote(code)
+        if not item:
+            return None
+        if not apply_interests or interests.choice(code) != item:
+            return OwnerVote(item.positive)
+        return OwnerVote(
+            item.positive,
+            lambda: interests.claim(item),
+            lambda status: interests.finish(item, status),
+        )
+
+    def dismiss(code: str, reason: str) -> OwnerVote | None:
+        if reason not in ("ai", "language") or not interests.automatic(code, reason):
+            return None
+        return OwnerVote(
+            False,
+            lambda: interests.claim_auto(code, reason),
+            lambda status: interests.finish_auto(code, status),
+        )
+
+    return AdaptivePreview(
+        policy,
+        preview.vector,
+        preview,
+        vote,
+        dismiss if apply_interests and reject_mismatches else None,
+    )
 
 
 @contextmanager
@@ -150,7 +188,13 @@ def collect(
     trial: str | None = None,
     resume: bool = False,
     adapt_feed: bool = False,
+    apply_interests: bool = False,
+    reject_mismatches: bool = False,
 ) -> None:
+    if reject_mismatches and not apply_interests:
+        raise ValueError("Для --reject-mismatches требуется --apply-interests")
+    if apply_interests and not adapt_feed:
+        raise ValueError("Для --apply-interests требуется --adapt-feed")
     if adapt_feed and code is not None:
         raise ValueError("--adapt-feed применяется только к ленте, без --link")
     if not 1 <= count <= TARGET or (code is not None and count != 1):
@@ -170,7 +214,13 @@ def collect(
                 extended=extended,
                 seconds=seconds,
                 known=store.known,
-                preview=feed_preview(db, Location(root, trial), adapt_feed=adapt_feed)
+                preview=feed_preview(
+                    db,
+                    Location(root, trial),
+                    adapt_feed=adapt_feed,
+                    apply_interests=apply_interests,
+                    reject_mismatches=reject_mismatches,
+                )
                 if code is None
                 else None,
             )

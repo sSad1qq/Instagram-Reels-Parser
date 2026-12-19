@@ -1,5 +1,5 @@
 /* Записываем только дорожки выбранного плеера. Нет доступа к микрофону или экрану. */
-async ({element, seconds, maxBytes, previous}) => {
+async ({element, seconds, maxBytes, previous, after = null}) => {
     const keys = window[Symbol.for("reels.probe.players")]?.keys;
     const player = Array.from(document.querySelectorAll("video")).find(v => keys?.get(v) === element);
     if (!player || (previous && !previous.matches(player))) return {changed: true};
@@ -39,7 +39,7 @@ async ({element, seconds, maxBytes, previous}) => {
     };
 
     // При доступной перемотке начинаем с начала, иначе запоминаем фактическое смещение.
-    if (Number.isFinite(player.duration) && player.currentTime > 0.1 &&
+    if (after === null && Number.isFinite(player.duration) && player.currentTime > 0.1 &&
         player.seekable.length && player.seekable.start(0) === 0) {
         try {
             player.currentTime = 0;
@@ -50,7 +50,9 @@ async ({element, seconds, maxBytes, previous}) => {
         } catch { /* Плеер может запрещать перемотку. */ }
     }
     if (!samePlayer()) return {changed:true};
-    let input, stream, drawing, timer, recorder;
+    let input, stream, drawing, timer, recorder, end;
+    let seeked = false;
+    const seek = () => { seeked = true };
     const stop = () => {
         if (recorder && recorder.state !== "inactive") recorder.stop();
     };
@@ -59,6 +61,7 @@ async ({element, seconds, maxBytes, previous}) => {
         clearTimeout(timer);
         clearInterval(drawing);
         player.removeEventListener("emptied", invalidate);
+        player.removeEventListener("seeking", seek);
         stream?.getTracks().forEach(t => t.stop());
         input?.getTracks().forEach(t => t.stop());
     };
@@ -76,6 +79,12 @@ async ({element, seconds, maxBytes, previous}) => {
             return {changed:true};
         }
         const start = player.currentTime;
+        // Повторная проверка языка требует отдельного участка того же ролика.
+        if (after !== null && (!Number.isFinite(after) || start < after || player.seeking)) {
+            release();
+            return {issue: "overlap", matches};
+        }
+        player.addEventListener("seeking", seek);
         const remaining = player.duration - start;
         const span = Number.isFinite(remaining) ? Math.min(seconds, Math.max(0, remaining - 0.2)) : 2;
         if (span < 0.6 || player.paused || !player.videoWidth || !player.videoHeight) {
@@ -114,6 +123,7 @@ async ({element, seconds, maxBytes, previous}) => {
                 stop();
             };
             recorder.onstop = () => {
+                end = seeked || player.seeking ? null : player.currentTime;
                 completed = true;
                 release();
                 resolve();
@@ -146,7 +156,7 @@ async ({element, seconds, maxBytes, previous}) => {
                 return new Promise(resolve => {
                     reader.onerror = () => resolve({issue:"read"});
                     reader.onload = () => resolve({
-                        data: reader.result.split(",")[1], start, hasAudio,
+                        data: reader.result.split(",")[1], start, end, hasAudio,
                         issue: stalled ? "audio_unavailable" : undefined
                     });
                     reader.readAsDataURL(new Blob(chunks, {type:"video/webm"}));

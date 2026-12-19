@@ -229,6 +229,106 @@ class CodecTests(unittest.TestCase):
             with self.assertRaises(CollectionPaused):
                 preview.speech(b"data")
 
+    def test_foreign_language_checks_spoken_words_and_reuses_only_the_latest_probe(self) -> None:
+        import numpy as np
+
+        from reels.adapters.media.preview import EnglishPreview
+
+        with patch("reels.adapters.media.preview.load_model") as load:
+            preview = EnglishPreview([])
+        model = load.return_value
+        decode = self.enterContext(patch("reels.adapters.media.preview.decode_audio"))
+        decode.return_value = (0, np.ones(48000))
+        for index, (language, text) in enumerate(
+            (
+                ("es", "Hola amigo, ¿cómo estás?"),
+                ("ru", "Скажи, где мы сегодня встретимся?"),
+                ("zh", "你今天晚上打算去哪儿？"),
+            ),
+            1,
+        ):
+            with self.subTest(language=language):
+                clip = f"probe-{index}".encode()
+                model.transcribe.return_value = (
+                    iter([self.foreign_segment(text)]),
+                    SimpleNamespace(
+                        language=language,
+                        language_probability=0.90,
+                        duration=3,
+                        duration_after_vad=2,
+                    ),
+                )
+                self.assertEqual(preview.speech(clip), "other")
+                self.assertEqual(preview.foreign_language(clip), language)
+                self.assertEqual(model.transcribe.call_count, index)
+                self.assertTrue(model.transcribe.call_args.kwargs["vad_filter"])
+        decode.return_value = (0, np.zeros(48000))
+        self.assertIsNone(preview.foreign_language(b"different"))
+        self.assertIsNone(preview.foreign_language(b"probe-3"))
+        self.assertEqual(model.transcribe.call_count, 3)
+        self.assertEqual(decode.call_count, 5)
+
+    @staticmethod
+    def foreign_segment(text: str = "Скажи, где мы сегодня встретимся?") -> SimpleNamespace:
+        return SimpleNamespace(
+            text=text,
+            start=0.2,
+            end=2.2,
+            no_speech_prob=0.01,
+            avg_logprob=-0.3,
+            compression_ratio=1.1,
+            temperature=0,
+        )
+
+    def test_foreign_language_withholds_uncertain_or_incomplete_recognition(self) -> None:
+        import numpy as np
+
+        from reels.adapters.media.preview import EnglishPreview
+
+        with patch("reels.adapters.media.preview.load_model") as load:
+            preview = EnglishPreview([])
+        model = load.return_value
+        info = SimpleNamespace(
+            language="ru", language_probability=0.98, duration=3, duration_after_vad=2
+        )
+        decode = self.enterContext(patch("reels.adapters.media.preview.decode_audio"))
+        decode.return_value = (0, np.ones(48000))
+        for key, value in (
+            ("language_probability", 0.899),
+            ("language_probability", float("nan")),
+            ("language", "en"),
+            ("language", "zh"),
+            ("duration_after_vad", 0.15),
+            ("no_speech_prob", 0.8),
+            ("avg_logprob", -1.5),
+            ("compression_ratio", 4.0),
+            ("temperature", 0.8),
+            ("end", 0.22),
+            ("text", "Where are you going today?"),
+            ("text", "Simple phrase without obvious markers"),
+            ("text", "Спасибо за просмотр!"),
+            ("text", "Привет"),
+            ("text", "Да да да да да"),
+            ("text", "Раз два три раз два три"),
+            ("text", "[играет спокойная музыка]"),
+        ):
+            with self.subTest(key=key, value=value):
+                part = self.foreign_segment()
+                metadata = SimpleNamespace(**vars(info))
+                setattr(metadata if hasattr(metadata, key) else part, key, value)
+                model.transcribe.return_value = (iter([part]), metadata)
+                preview.speech(b"probe")
+                self.assertIsNone(preview.foreign_language(b"probe"))
+
+        def partial() -> Iterator[SimpleNamespace]:
+            yield self.foreign_segment()
+            raise RuntimeError("сбой декодера")
+
+        for segments in (iter([]), partial()):
+            model.transcribe.return_value = (segments, info)
+            self.assertEqual(preview.speech(b"partial"), "other")
+            self.assertIsNone(preview.foreign_language(b"partial"))
+
     def test_local_time_offset_silence_no_speech_and_late_error(self) -> None:
         import numpy as np
 

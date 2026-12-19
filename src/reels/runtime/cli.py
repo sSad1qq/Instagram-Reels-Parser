@@ -13,7 +13,7 @@ from reels.application.demo import Settings, run_demo
 from reels.application.judge import MODEL
 from reels.application.probe import TARGET
 from reels.domain.digest import DEFAULT_LIMIT
-from reels.runtime.commands import runtime, runtime_commands
+from reels.runtime.commands import feed_options, runtime, runtime_commands
 from reels.runtime.recovery import recovery, recovery_commands
 
 
@@ -202,7 +202,9 @@ def main() -> None:
         "login", help="открыть отдельное окно для ручного входа в Instagram"
     )
     run = commands.add_parser("probe", help="проверить реальную ленту в отдельном профиле")
-    collector = commands.add_parser("collect", help="сохранить показы, файлы и задания в SQLite")
+    collector = commands.add_parser(
+        "collect", allow_abbrev=False, help="сохранить показы, файлы и задания в SQLite"
+    )
     collector.add_argument("--link", help="один Reel по ссылке или - для чтения из stdin")
     collector.add_argument("--trial", help="имя теста с отдельной базой и файлами")
     collector.add_argument("--queue-limit", type=int, default=QUEUE_LIMIT, help="предел очереди")
@@ -215,9 +217,7 @@ def main() -> None:
     collector.add_argument(
         "--feed-only", action="store_true", help="не открывать страницы статистики"
     )
-    collector.add_argument(
-        "--adapt-feed", action="store_true", help="настраивать просмотр ленты по оценкам"
-    )
+    feed_options(collector)
     collector.add_argument("--resume", action="store_true", help="проверить источник после паузы")
     for action in (login, run, collector):
         action.add_argument(
@@ -490,6 +490,8 @@ def main() -> None:
                 trial=args.trial,
                 resume=args.resume,
                 adapt_feed=args.adapt_feed,
+                apply_interests=args.apply_interests,
+                reject_mismatches=args.reject_mismatches,
             )
         elif args.command == "probe":
             probe(

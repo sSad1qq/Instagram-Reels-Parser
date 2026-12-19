@@ -156,6 +156,8 @@ def status(location: Location, config: Config) -> dict[str, object]:
         return {
             "active": activity(location.data),
             "adaptive_feed": lock_active(location.data / "adaptive-feed.lock"),
+            "apply_interests": lock_active(location.data / "apply-interests.lock"),
+            "reject_mismatches": lock_active(location.data / "reject-mismatches.lock"),
             "auto_dialogues": auto,
             "configured": config.enabled(Permissions(True, True, True, True)),
             "timezone": config.timezone,

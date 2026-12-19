@@ -1,15 +1,12 @@
 """Сверка готовых оценок и атомарная запись дневной подборки в журнал отправок."""
 
-import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import date
-from hashlib import sha256
 
-from reels.adapters.codex.contract import validate
 from reels.adapters.instagram.fields import reel_url
 from reels.adapters.sqlite.database import transaction
-from reels.adapters.sqlite.judge import Stale, load_candidate
+from reels.adapters.sqlite.judge import Stale, checked_verdict, load_candidate
 from reels.adapters.sqlite.outbox import Outbox
 from reels.adapters.sqlite.preferences import current_version, load_signature
 from reels.adapters.sqlite.storage import load_sample
@@ -63,30 +60,7 @@ def _approved(
     show = row["show_id"]
     spec, candidate = load_candidate(db, owner, version, show, model, for_digest=True)
     reel_url(spec.reel_code)
-    inputs = spec.encoded_inputs()
-    # Номер последнего задания не определяет актуальность. Пакет мог измениться и вернуться.
-    saved = db.execute(
-        """SELECT r.* FROM jobs j JOIN judgments r ON r.job_id = j.id
-           JOIN judge_calls l ON l.job_id = j.id AND l.claim_no = j.claim_no
-           WHERE j.stage = 'judge' AND j.reel_code = ? AND j.input_hash = ? AND j.inputs = ?
-             AND j.state = 'done' AND j.result_id = CAST(j.id AS TEXT) AND l.outcome = 'accepted'
-             AND r.version_id = ? AND r.capture_id = ? AND r.decision = 'подходит'""",
-        (spec.reel_code, sha256(inputs.encode()).hexdigest(), inputs, version, row["capture_id"]),
-    ).fetchone()
-    if not saved:
-        raise Stale
-    # Ещё раз проверяем подтверждения и текст перед подготовкой карточки.
-    response: dict[str, object] = {
-        "reel_code": spec.reel_code,
-        "decision": saved["decision"],
-        "reason": saved["reason"],
-        **{key: json.loads(saved[key]) for key in ("frames", "quotes", "missing")},
-    }
-    if saved["interaction"] is not None or saved["adult_flirt"] is not None:
-        if saved["adult_flirt"] not in (0, 1):
-            raise InvalidAnswer
-        response.update(interaction=saved["interaction"], adult_flirt=bool(saved["adult_flirt"]))
-    verdict = validate(json.dumps(response, ensure_ascii=False).encode(), candidate, stored=True)
+    job, verdict = checked_verdict(db, spec, candidate, version, "подходит")
     signature = load_signature(db, row["capture_id"])
     if signature is None:
         raise Stale
@@ -101,7 +75,7 @@ def _approved(
         _counters(candidate, sample.statistics.published_at),
         isinstance(verdict, InteractionVerdict) and verdict.adult_flirt,
     )
-    return _Approved(entry, saved["job_id"], verdict.reason)
+    return _Approved(entry, job, verdict.reason)
 
 
 def _seen(db: sqlite3.Connection, owner: int) -> dict[int, Frames]:

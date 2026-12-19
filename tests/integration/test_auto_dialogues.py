@@ -1,10 +1,16 @@
 """Автоматические проверки и доставка диалогов на временной базе без сети."""
 
+from collections.abc import Callable
 from dataclasses import asdict
+from importlib.util import find_spec
+from pathlib import Path
+from unittest import skipUnless
 from unittest.mock import Mock, patch
 
 from reels.adapters.sqlite.control import local_command, process_choice
 from reels.adapters.sqlite.events import event
+from reels.adapters.sqlite.interests import Interests
+from reels.adapters.sqlite.misses import next_miss
 from reels.adapters.sqlite.outbox import Outbox
 from reels.adapters.sqlite.preferences import configure
 from reels.adapters.sqlite.runtime import waiting_for_judge
@@ -13,10 +19,10 @@ from reels.adapters.telegram.feedback import parse_choice
 from reels.application.judge import Candidate
 from reels.application.media import FRAME_VECTOR_SIZE, Segment, Transcript, pack_vector
 from reels.runtime.bot import Settings
-from reels.runtime.config import Config
+from reels.runtime.config import Config, Location
 from reels.runtime.judge import run_judge
 from reels.runtime.media import run_jobs
-from reels.runtime.workers import _deliver, process_judge
+from reels.runtime.workers import Worker, _deliver, process_judge
 
 from .test_judge import answer
 from .test_preferences import PreferenceFixture
@@ -31,6 +37,7 @@ CONVERSATION = (
 class AutoDialoguesTests(PreferenceFixture):
     def setUp(self) -> None:
         super().setUp()
+        self.reject_mismatches = False
         self.add("Example")
         self.rate("Example", "yes")
         self.rule = configure(self.db, self.owner, focus="english-interaction")
@@ -88,6 +95,7 @@ class AutoDialoguesTests(PreferenceFixture):
             self.client,
             lambda: True,
             auto_dialogues=True,
+            reject_mismatches=self.reject_mismatches,
         )
 
     def deliver(self) -> str:
@@ -133,7 +141,90 @@ class AutoDialoguesTests(PreferenceFixture):
         self.judge_innuendo(decision="мимо", adult_man_and_woman=False, sexual_subtext=False)
         rows = self.db.execute("SELECT decision, adult_flirt FROM judgments")
         self.assertEqual([tuple(r) for r in rows], [("мимо", 0)])
+        self.assertIsNone(next_miss(self.db, "test", Config().model))
         self.assert_no_delivery()
+
+    def rejected(self) -> None:
+        self.reject_mismatches = True
+        self.judge_innuendo(decision="мимо", adult_man_and_woman=False, sexual_subtext=False)
+
+    def test_only_confirmed_current_miss_qualifies(self) -> None:
+        self.rejected()
+        interests = Interests(self.db, self.owner)
+        self.assertTrue(interests.automatic("Talk", "codex"))
+        self.assertFalse(interests.automatic("Example", "codex"))
+        self.assertIsNone(next_miss(self.db, "other_run", Config().model))
+        self.assertIsNone(next_miss(self.db, "test", "other_model"))
+        self.db.execute("UPDATE judgments SET quotes='[{}]'")
+        self.assertFalse(interests.claim_auto("Talk", "codex"))
+        self.assert_no_delivery()
+
+    def test_expired_decision_cannot_be_applied(self) -> None:
+        self.rejected()
+        self.db.execute("UPDATE judgments SET created_at=unixepoch()-901")
+        self.assertFalse(Interests(self.db, self.owner).automatic("Talk", "codex"))
+
+    def test_uncertainty_never_marks_a_miss(self) -> None:
+        self.reject_mismatches = True
+        self.judge_innuendo(
+            decision="на проверку",
+            interaction="unclear",
+            missing=["Реплика"],
+            adult_man_and_woman=False,
+            sexual_subtext=False,
+        )
+        self.assertIsNone(next_miss(self.db, "test", Config().model))
+        self.assertFalse(Interests(self.db, self.owner).automatic("Talk", "codex"))
+        self.assert_no_delivery()
+
+    def collect_once(self, enabled: bool = True) -> str:
+        worker = Worker(
+            "collector",
+            Location(self.home, "test"),
+            "test",
+            adapt_feed=True,
+            apply_interests=True,
+            auto_dialogues=True,
+            reject_mismatches=enabled,
+        )
+        with patch.object(Location, "binding", return_value=self.settings):
+            return worker.step(self.db, Config(), lambda: True)
+
+    @skipUnless(find_spec("playwright"), "нужен адаптер Instagram")
+    def test_collector_opens_only_the_rejected_reel_once(self) -> None:
+        self.rejected()
+
+        def click(root: Path, chrome: bool, code: str, claim: Callable[[], bool]) -> str:
+            self.assertEqual((root, code), (self.home, "Talk"))
+            self.assertTrue(claim())
+            return "applied"
+
+        with patch("reels.adapters.instagram.interests.dismiss_miss", side_effect=click) as menu:
+            self.assertEqual(self.collect_once(enabled=False), "idle")
+            menu.assert_not_called()
+            self.assertEqual(self.collect_once(), "miss_applied")
+            self.assertEqual(self.collect_once(), "idle")
+            menu.assert_called_once()
+        row = self.db.execute("SELECT reason, status FROM auto_interest_attempts").fetchone()
+        self.assertEqual(tuple(row), ("codex", "applied"))
+        self.assert_no_delivery()
+        self.client.evaluate.assert_called_once()
+
+    @skipUnless(find_spec("playwright"), "нужен адаптер Instagram")
+    def test_missing_button_does_not_reopen_the_reel(self) -> None:
+        self.rejected()
+        with patch("reels.adapters.instagram.interests.dismiss_miss", return_value="skipped") as m:
+            self.assertEqual(self.collect_once(), "miss_skipped")
+            self.assertEqual(self.collect_once(), "idle")
+            m.assert_called_once()
+        self.assertTrue(Interests(self.db, self.owner).automatic("Talk", "codex"))
+
+    def test_owner_vote_while_opening_the_menu_blocks_claim(self) -> None:
+        self.rejected()
+        interests = Interests(self.db, self.owner)
+        self.assertTrue(interests.automatic("Talk", "codex"))
+        self.rate("Talk", "yes")
+        self.assertFalse(interests.claim_auto("Talk", "codex"))
 
     def test_innuendo_blocks_approval_without_confirmed_adults(self) -> None:
         self.assert_invalid_approval(adult_man_and_woman=False, sexual_subtext=True)
