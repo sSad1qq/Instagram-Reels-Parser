@@ -52,11 +52,34 @@ class CodexTests(unittest.TestCase):
         ):
             self.client.check_login()
 
+    def test_linked_account_used_for_both_login_and_analysis_even_without_credentials(self) -> None:
+        (self.data / "codex.linked").touch(mode=0o600)
+        dedicated = self.data.with_name(self.data.name + "-codex")
+        dedicated.mkdir(mode=0o700)
+        with (
+            patch.dict(os.environ, {"CODEX_HOME": str(self.home / "other")}),
+            patch("sys.platform", "darwin"),
+            patch.object(Path, "is_file", return_value=True),
+            patch("shutil.which", return_value="/bin/echo"),
+            patch("subprocess.Popen") as popen,
+        ):
+            process = popen.return_value.__enter__.return_value
+            process.returncode = 1
+            process.communicate.return_value = (b"", b"ERROR: not logged in")
+            with self.assertRaises(Paused):
+                Codex(self.data).check_login()
+            with self.assertRaises(Paused):
+                Codex(self.data).evaluate(self.candidate, (b"1", b"2"), MODEL)
+            self.assertEqual(popen.call_count, 2)
+            for call in popen.call_args_list:
+                self.assertEqual(call.kwargs["env"]["CODEX_HOME"], str(dedicated))
+                self.assertIn('cli_auth_credentials_store="file"', call.args[0])
+
     def test_focus_changes_both_schema_and_instructions_without_extra_notes(self) -> None:
         candidate = replace(self.candidate, guide=InteractionGuide(5, 3, 2, 1))
 
         def check(
-            root: Path, work: Path, args: list[str], prompt: bytes
+            root: Path, work: Path, args: list[str], prompt: bytes, *, home: Path | None = None
         ) -> tuple[int, bytes, bytes]:
             schema = json.loads((work / "schema.json").read_bytes())
             self.assertIn("interaction", schema["required"])
@@ -74,7 +97,7 @@ class CodexTests(unittest.TestCase):
         seen = []
 
         def check(
-            root: Path, work: Path, args: list[str], prompt: bytes
+            root: Path, work: Path, args: list[str], prompt: bytes, *, home: Path | None = None
         ) -> tuple[int, bytes, bytes]:
             seen.append(work)
             self.assertEqual(work.stat().st_mode & 0o077, 0)
@@ -114,7 +137,7 @@ class CodexTests(unittest.TestCase):
         seen = []
 
         def fail(
-            root: Path, work: Path, args: list[str], prompt: bytes
+            root: Path, work: Path, args: list[str], prompt: bytes, *, home: Path | None = None
         ) -> tuple[int, bytes, bytes]:
             seen.append(work)
             (work / "result.json").write_bytes(b"untrusted")

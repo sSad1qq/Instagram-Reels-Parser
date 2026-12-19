@@ -26,9 +26,11 @@ from reels.application.feedback import Choice, Request
 from reels.application.media import Features, Transcript, caption_vector, pack_vector
 from reels.domain.preferences import REVIEW_LIMIT, Decision, Example, Signature, evaluate
 from reels.runtime.bot import Settings
+from reels.runtime.config import Config
 from reels.runtime.locks import process_lock
 from reels.runtime.media import run_jobs
 from reels.runtime.preferences import preferences
+from reels.runtime.workers import process_media
 
 from .test_collector import example
 
@@ -85,6 +87,31 @@ class PreferenceFixture(unittest.TestCase):
 
 
 class PreferencesTests(PreferenceFixture):
+    def test_manual_mode_keeps_filling_review_without_speech_after_first_yes(self) -> None:
+        for i in range(REVIEW_LIMIT + 1):
+            self.add(f"Reel{i}")
+        prepare, speech = Mock(), Mock()
+
+        def step() -> str:
+            return process_media(
+                self.queue,
+                self.data,
+                self.owner,
+                Config(manual_review=True),
+                "test",
+                prepare,
+                speech,
+            )
+
+        self.assertEqual(step(), "processed")
+        self.assertEqual(step(), "idle")
+        self.rate("Reel0", "yes")
+        self.assertEqual(step(), "processed")
+        self.assertIsNotNone(self.feedback.current(f"Reel{REVIEW_LIMIT}"))
+        self.assertEqual(self.speech_count(), 0)
+        speech.assert_not_called()
+        self.assertEqual(step(), "idle")
+
     def test_cold_start_uses_existing_review_and_does_not_send_or_repeat(self) -> None:
         for i in range(REVIEW_LIMIT + 2):
             self.add(f"Reel{i}")

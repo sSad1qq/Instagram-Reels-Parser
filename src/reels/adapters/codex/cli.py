@@ -46,7 +46,27 @@ _DISABLED = (
 )
 
 
-def _command(root: Path, work: Path, login: bool) -> tuple[list[str], dict[str, str]]:
+def parser_home(root: Path) -> Path:
+    """Соседний профиль доступен CLI, а каталог с данными парсера закрыт sandbox."""
+    root = root.resolve()
+    path = root.with_name(root.name + "-codex")
+    default = Path.home() / ".codex"
+    global_home = Path(os.environ.get("CODEX_HOME", default)).expanduser().resolve()
+    if path.is_symlink() or path in (global_home, default.resolve()):
+        raise ValueError("Для входа нужен отдельный каталог Codex без символической ссылки")
+    if path.exists():
+        info = path.lstat()
+        if not path.is_dir() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("Для профиля Codex нужен личный каталог с правами 700")
+        for name in ("config.toml", "auth.json"):
+            if (path / name).is_symlink():
+                raise ValueError("Файлы профиля Codex не должны быть ссылками")
+    return path
+
+
+def _command(
+    root: Path, work: Path, login: bool, profile: Path | None = None
+) -> tuple[list[str], dict[str, str]]:
     if sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").is_file():
         raise ValueError("Для изолированной оценки нужен Mac с sandbox-exec")
     executable = shutil.which("codex")
@@ -57,7 +77,7 @@ def _command(root: Path, work: Path, login: bool) -> tuple[list[str], dict[str, 
     package = cli.parent.parent if cli.name == "codex.js" else cli
     node = Path(shutil.which("node") or "/usr/bin/false").resolve()
     home = Path.home().resolve()
-    codex = Path(os.environ.get("CODEX_HOME", home / ".codex")).resolve()
+    codex = (profile or Path(os.environ.get("CODEX_HOME", home / ".codex"))).resolve()
     if work.is_relative_to(root) or codex.is_relative_to(root):
         raise ValueError("Хранилище Reels должно быть отдельно от Codex и временных файлов")
     args = [
@@ -89,9 +109,17 @@ def _command(root: Path, work: Path, login: bool) -> tuple[list[str], dict[str, 
 
 
 def _run(
-    root: Path, work: Path, options: list[str], prompt: bytes = b"", *, login: bool = False
+    root: Path,
+    work: Path,
+    options: list[str],
+    prompt: bytes = b"",
+    *,
+    login: bool = False,
+    home: Path | None = None,
 ) -> tuple[int, bytes, bytes]:
-    command, env = _command(root, work, login)
+    command, env = _command(root, work, login, home)
+    if home is not None:
+        command.extend(["-c", 'cli_auth_credentials_store="file"'])
     try:
         with subprocess.Popen(
             command + options,
@@ -165,12 +193,18 @@ def _failure(events: bytes, stderr: bytes) -> None:
 
 
 class Codex:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, home: Path | None = None):
         self.root = root.resolve()
+        # Истечение входа в парсер не должно переключить его на чужую сессию.
+        if home is None and (self.root / "codex.linked").exists():
+            home = parser_home(self.root)
+        self.home = home
 
     def check_login(self) -> None:
         with TemporaryDirectory() as temp:
-            code, out, err = _run(self.root, Path(temp).resolve(), ["login", "status"], login=True)
+            code, out, err = _run(
+                self.root, Path(temp).resolve(), ["login", "status"], login=True, home=self.home
+            )
         if code or b"Logged in using ChatGPT" not in (out + b"\n" + err).splitlines():
             raise Paused("login_required")
 
@@ -220,7 +254,7 @@ class Codex:
                 (work / name).write_bytes(data)
                 args.extend(["--image", name])
             prompt = (instructions + "\n" + candidate.payload()).encode()
-            code, out, err = _run(self.root, work, [*args, "-"], prompt)
+            code, out, err = _run(self.root, work, [*args, "-"], prompt, home=self.home)
             if code:
                 _failure(out, err)
             path = work / "result.json"

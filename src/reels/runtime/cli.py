@@ -146,6 +146,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="reels", description="Проверка обработки показа Reels")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("demo", help="обработать один вымышленный показ без сети")
+    commands.add_parser("setup", help="открыть мастер первоначальной настройки на Mac")
     runtime_commands(commands.add_parser("runtime", help="процессы и расписание на Mac"))
     recovery_commands(commands.add_parser("recovery", help="резервная копия и восстановление"))
     _media_commands(commands.add_parser("media", help="локальная обработка кадров и речи"))
@@ -222,6 +223,16 @@ def main() -> None:
     check = commands.add_parser("review", help="сверить показы по кадрам без сети")
     check.add_argument("session", help="идентификатор из вывода probe")
     args = parser.parse_args()
+    if args.command == "setup":
+        from reels.runtime.setup_web import serve as serve_setup
+
+        try:
+            serve_setup()
+        except KeyboardInterrupt:
+            parser.exit(130, "Мастер закрыт.\n")
+        except (ValueError, sqlite3.Error, OSError) as exc:
+            parser.exit(1, f"Не удалось открыть мастер — {exc}\n")
+        return
     if args.command == "recovery":
         recovery(args, parser)
         return

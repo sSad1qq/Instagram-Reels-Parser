@@ -44,6 +44,7 @@ jobs:
         run: |
           .venv/bin/playwright install --only-shell chromium
           REELS_BROWSER_TESTS=1 .venv/bin/python -I -m unittest discover -s tests -p test_browser.py -v
+          REELS_BROWSER_TESTS=1 .venv/bin/python -I -m unittest discover -s tests -p test_setup_browser.py -v
       - name: Собрать каталог и проверить его в Chromium на временной базе
         run: |
           npm --prefix viewer ci

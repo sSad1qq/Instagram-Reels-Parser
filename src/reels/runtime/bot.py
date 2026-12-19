@@ -7,6 +7,7 @@ import sqlite3
 import stat
 import sys
 import warnings
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from getpass import GetPassWarning, getpass
 from pathlib import Path
@@ -42,14 +43,18 @@ class Settings:
     owner: int
     trial: str | None
 
-    def save(self, path: Path) -> None:
+    def save(self, path: Path, *, exclusive: bool = False) -> None:
         with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
             temp = Path(out.name)
             try:
                 json.dump(asdict(self), out)
                 out.flush()
                 os.fsync(out.fileno())
-                temp.replace(path)
+                if exclusive:
+                    # Мастер может только создать привязку, даже если файл появился во время входа.
+                    path.hardlink_to(temp)
+                else:
+                    temp.replace(path)
             finally:
                 temp.unlink(missing_ok=True)
 
@@ -76,15 +81,26 @@ class Settings:
         raise ValueError("Повреждены настройки Telegram. Повторите reels bot setup")
 
 
-def _pair(db: sqlite3.Connection, api: Telegram, bot_id: int, username: str) -> int:
+def _pair(
+    db: sqlite3.Connection,
+    api: Telegram,
+    bot_id: int,
+    username: str,
+    *,
+    link: Callable[[str], None] | None = None,
+) -> int:
     key = secrets.token_urlsafe(18)
-    print(
-        f"Откройте эту ссылку в своём Telegram и нажмите «Запустить» в личном чате.\n"
-        f"https://t.me/{username}?start={key}\n"
-        f"Ссылка действует 5 минут. Никому её не пересылайте.\n"
-        f"Если ссылка не открылась, отправьте @{username} сообщение /start {key}",
-        flush=True,
-    )
+    url = f"https://t.me/{username}?start={key}"
+    if link is not None:
+        link(url)
+    else:
+        print(
+            f"Откройте эту ссылку в своём Telegram и нажмите «Запустить» в личном чате.\n"
+            f"{url}\n"
+            f"Ссылка действует 5 минут. Никому её не пересылайте.\n"
+            f"Если ссылка не открылась, отправьте @{username} сообщение /start {key}",
+            flush=True,
+        )
     deadline = monotonic() + 300
     while monotonic() < deadline:
         for event in api.updates(next_offset(db, bot_id), timeout=10):
@@ -95,6 +111,8 @@ def _pair(db: sqlite3.Connection, api: Telegram, bot_id: int, username: str) -> 
                 return event.sender
             # До привязки команды не исполняются, даже если их отправил будущий владелец.
             process_update(db, bot_id, event.number, None)
+    if link is not None:
+        raise ValueError("Срок ссылки истёк. Повторите привязку в мастере.")
     raise ValueError("Срок привязки истёк. Повторите reels bot setup")
 
 
