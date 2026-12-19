@@ -536,11 +536,11 @@ class RecoveryCliTests(unittest.TestCase):
 
         def run(home: str, *args: str, code: int = 0) -> dict[str, object]:
             result = subprocess.run(
-                [sys.executable, "-I", "-m", "reels", *args],
+                [sys.executable, "-X", "utf8", "-I", "-m", "reels", *args],
                 env={"REELS_HOME": str(root / home)},
                 cwd=root,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(result.returncode, code, result.stderr)

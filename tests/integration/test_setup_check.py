@@ -131,6 +131,8 @@ class InstallationCheckTests(unittest.TestCase):
     def test_schedule_without_database_and_invalid_settings(self) -> None:
         private_mkdir(self.root)
         schedule = self.root / "runtime.toml"
+        schedule.touch()
+        make_private(schedule)
         schedule.write_text("session_size = 3\n", encoding="utf-8")
         self.check()
         schedule.write_text(f'timezone = "{TOKEN}"\n', encoding="utf-8")

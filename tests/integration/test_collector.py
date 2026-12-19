@@ -21,7 +21,7 @@ from reels.application.collector import Capture, CollectionPaused, Limits, Media
 from reels.application.jobs import JobSpec
 from reels.application.probe import FRAME_COUNT, Media, Sample
 from reels.domain.observation import Metric
-from reels.private import is_private
+from reels.private import is_private, make_private
 
 
 def example(session: str = "first", code: str = "Ab11") -> Capture:
@@ -54,6 +54,7 @@ def _interrupted_writer(root: Path, during: bool) -> None:
 class CollectorTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(TemporaryDirectory()))
+        make_private(self.root, directory=True)
         self.path = self.root / "reels.sqlite3"
         self.db = self.enterContext(open_database(self.path))
         self.store = CollectorStore(self.db, self.root, Limits())

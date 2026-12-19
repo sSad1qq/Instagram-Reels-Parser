@@ -29,6 +29,7 @@ from reels.application.media import (
     Transcript,
     caption_vector,
 )
+from reels.private import make_private
 from reels.runtime.locks import process_lock
 from reels.runtime.media import media, run_jobs
 
@@ -47,6 +48,7 @@ def features(source: Source) -> Features:
 class MediaTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(TemporaryDirectory()))
+        make_private(self.root, directory=True)
         self.path = self.root / "reels.sqlite3"
         self.db = self.enterContext(open_database(self.path))
         self.store = CollectorStore(self.db, self.root, Limits())

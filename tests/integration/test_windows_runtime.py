@@ -4,7 +4,7 @@ import os
 import subprocess
 import sys
 import unittest
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,8 +15,8 @@ from unittest.mock import Mock, patch
 from reels.private import make_private
 from reels.runtime import logins, setup_check, setup_web, supervisor
 from reels.runtime.config import Location
-from reels.runtime.locks import lock_active
-from reels.runtime.scheduler import activity
+from reels.runtime.locks import lock_active, process_lock
+from reels.runtime.scheduler import Busy, activity
 
 _WINDOWS = SimpleNamespace(platform="win32", executable=sys.executable)
 
@@ -134,7 +134,11 @@ class WindowsRuntimeTests(unittest.TestCase):
         job, events, api, con = Mock(), Mock(), Mock(), Mock()
         libs = {"win32job": job, "win32event": events, "win32api": api, "win32con": con}
         info = {"BasicLimitInformation": {"LimitFlags": 0}}
-        job.QueryInformationJobObject.side_effect = [info, {"ActiveProcesses": 0}]
+        job.QueryInformationJobObject.side_effect = [
+            info,
+            {"ActiveProcesses": 1},
+            {"ActiveProcesses": 0},
+        ]
         job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
         with (
             patch.object(supervisor, "sys", _WINDOWS),
@@ -161,7 +165,14 @@ class WindowsRuntimeTests(unittest.TestCase):
             child = launch.return_value
             child.poll.return_value = None
             child.wait.side_effect = [subprocess.TimeoutExpired("reels", 15), 1]
-            wizard.stop()
+            with (
+                patch.object(
+                    setup_web, "activity", side_effect=[{"media": True}, {"media": False}]
+                ),
+                patch.object(supervisor, "sleep") as pause,
+            ):
+                wizard.stop()
+                self.assertEqual(pause.call_count, 2)
             wizard.stop()
             events.SetEvent.assert_called_once_with(group.stop)
             child.kill.assert_called_once()
@@ -170,14 +181,59 @@ class WindowsRuntimeTests(unittest.TestCase):
             self.assertIsNone(wizard.process)
             self.assertIsNone(wizard.job)
 
+    def test_dead_supervisor_does_not_ignore_or_steal_another_lock(self) -> None:
+        api = Mock(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE=0x2000)
+        api.QueryInformationJobObject.side_effect = [
+            {"BasicLimitInformation": {"LimitFlags": 0}},
+            {"ActiveProcesses": 0},
+        ]
+        wizard = setup_web.Wizard(self.loc)
+        path = self.home / "runtime-media.lock"
+        with (
+            process_lock(path),
+            patch.object(supervisor, "import_module", return_value=api),
+            patch.object(supervisor, "monotonic", side_effect=[0, 6]),
+        ):
+            wizard.job = group = supervisor.WindowsJob()
+            wizard.process = Mock()
+            wizard.process.poll.return_value = 1
+            state = wizard.state()
+            self.assertTrue(state["busy"])
+            self.assertIn("Windows", str(state["error"]))
+            self.assertTrue(lock_active(path))
+            group.handle.Close.assert_called_once()
+
+    def test_start_retries_only_lock_acquisition_and_preserves_a_real_conflict(self) -> None:
+        path = self.home / "runtime-run.lock"
+        with (
+            patch.object(supervisor, "sys", _WINDOWS),
+            ExitStack() as previous,
+            patch.object(supervisor, "sleep", side_effect=lambda _: previous.close()) as pause,
+        ):
+            previous.enter_context(process_lock(path))
+            with self.assertRaises(Busy), supervisor._runtime_lock(path):
+                self.assertTrue(lock_active(path))
+                raise Busy()
+            pause.assert_called_once()
+            self.assertFalse(lock_active(path))
+
+        with (
+            patch.object(supervisor, "sys", _WINDOWS),
+            patch.object(supervisor, "monotonic", side_effect=[0, 0.6]),
+            process_lock(path),
+            self.assertRaises(Busy),
+            supervisor._runtime_lock(path, Busy()),
+        ):
+            self.fail("Занятая блокировка не должна быть захвачена")
+
     @unittest.skipUnless(sys.platform == "win32", "Нужны настоящие Windows Job Objects")
     def test_windows_real_tree_shutdown_crash_and_immediate_restart(self) -> None:
         # Без сеансов, привязок и кандидатов процесс media ничего не отправляет в сеть.
         self.loc.initialize()
         self.loc.config.write_text("media_enabled = true\ntick_seconds = 1\n", encoding="utf-8")
         wizard = setup_web.Wizard(self.loc)
-        for abrupt in (False, True, False):
-            with self.subTest(abrupt=abrupt):
+        for attempt, abrupt in enumerate((False, True, False, True, False)):
+            with self.subTest(attempt=attempt, abrupt=abrupt):
                 try:
                     wizard.job = supervisor.WindowsJob()
                     wizard.process = child = setup_web._launch(self.loc, wizard.config, wizard.job)

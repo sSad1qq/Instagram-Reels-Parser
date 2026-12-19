@@ -106,7 +106,7 @@ def _run_private(command: list[str], timeout: int, *, profile: Path | None = Non
                 return
             # При установке через npm у процесса входа есть дочерний бинарник.
             try:
-                if os.name == "nt":
+                if sys.platform == "win32":
                     process.kill()
                 else:
                     os.killpg(process.pid, signal.SIGKILL)

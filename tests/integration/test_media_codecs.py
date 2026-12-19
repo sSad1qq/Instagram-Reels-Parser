@@ -25,6 +25,7 @@ from reels.application.media import (
     Transcript,
     unpack_vector,
 )
+from reels.private import make_private
 from reels.runtime.media import media
 
 from .test_collector import example
@@ -89,6 +90,7 @@ def jpeg(color: str) -> bytes:
 class CodecTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(TemporaryDirectory()))
+        make_private(self.root, directory=True)
         self.enterContext(patch.dict(os.environ, {"REELS_HOME": str(self.root)}))
 
     def test_webm_and_jpeg_with_and_without_audio(self) -> None:

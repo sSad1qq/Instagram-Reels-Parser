@@ -20,7 +20,9 @@ if os.name == "nt":
     event = import_module("win32event")
     nt = import_module("ntsecuritycon")
     crt = import_module("msvcrt")
-    win_error = import_module("pywintypes").error
+    win_types = import_module("pywintypes")
+    win_error = win_types.error
+    service = import_module("win32service")
 
 _RESTRICTED_CODE = "S-1-5-12"
 
@@ -119,7 +121,20 @@ def _execute(
         stdin, stdout, stderr = [stack.enter_context(TemporaryFile(dir=work)) for _ in range(3)]
         stdin.write(prompt)
         stdin.seek(0)
+        # Даже консольной программе Windows нужен рабочий стол для инициализации DLL.
+        # Передаём отдельный дескриптор, не меняя доступ к рабочему столу владельца.
+        station = service.GetProcessWindowStation()
+        station_name = service.GetUserObjectInformation(station, 2)  # UOI_NAME
+        access = 0x0001 | 0x0002 | 0x0020  # ENUMDESKTOPS, READATTRIBUTES, ACCESSGLOBALATOMS
+        inherited = service.OpenWindowStation(station_name, True, access)
+        stack.callback(inherited.CloseWindowStation)
+        attributes = win_types.SECURITY_ATTRIBUTES()
+        attributes.bInheritHandle = True
+        name = "Reels-" + uuid4().hex
+        desktop = service.CreateDesktop(name, 0, 0x02000000, attributes)  # MAXIMUM_ALLOWED
+        stack.callback(desktop.CloseDesktop)
         startup = process.STARTUPINFO()
+        startup.lpDesktop = station_name + "\\" + name
         startup.dwFlags = 0x100  # STARTF_USESTDHANDLES
         handles = []
         own = api.GetCurrentProcess()

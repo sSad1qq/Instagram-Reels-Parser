@@ -5,11 +5,12 @@ import os
 import signal
 import sqlite3
 import sys
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from importlib import import_module
 from multiprocessing import get_context, parent_process
 from multiprocessing.process import BaseProcess
+from pathlib import Path
 from time import monotonic, sleep, time
 from types import FrameType
 from uuid import uuid4
@@ -42,24 +43,32 @@ class WindowsJob:
     def request_stop(self) -> None:
         self.events.SetEvent(self.stop)
 
-    def close(self) -> None:
+    def close(self, locks_active: Callable[[], bool]) -> None:
         job = import_module("win32job")
+        deadline = monotonic() + 5
+
+        def wait() -> None:
+            if monotonic() >= deadline:
+                raise ValueError("Windows ещё завершает процессы Reels. Повторите проверку.")
+            sleep(0.05)
+
         try:
             # После аварии планировщика ещё могут работать Chrome, Playwright и обработчики.
             job.TerminateJobObject(self.handle, 1)
-            deadline = monotonic() + 5
             while True:
                 info = job.QueryInformationJobObject(
                     self.handle, job.JobObjectBasicAccountingInformation
                 )
                 if not info["ActiveProcesses"]:
-                    return
-                if monotonic() >= deadline:
-                    raise ValueError("Windows ещё завершает процессы Reels. Повторите проверку.")
-                sleep(0.05)
+                    break
+                wait()
         finally:
             self.stop.Close()
             self.handle.Close()
+        # После принудительного завершения Windows освобождает LockFileEx асинхронно.
+        # Перед повторным запуском проверяем и сами блокировки в пределах того же срока.
+        while locks_active():
+            wait()
 
 
 def _windows_stop() -> Callable[[int], bool] | None:
@@ -97,15 +106,32 @@ def _wait(seconds: int) -> None:
         sleep(min(remaining, 1))
 
 
+@contextmanager
+def _runtime_lock(path: Path, busy: Exception | None = None) -> Iterator[None]:
+    # В Windows даже читающий activity() на мгновение занимает первый байт.
+    # Повторяем только захват, ни одно действие под блокировкой не повторяется.
+    with ExitStack() as stack:
+        deadline = monotonic() + 0.5
+        while True:
+            try:
+                stack.enter_context(process_lock(path, Busy()))
+                break
+            except Busy:
+                if sys.platform != "win32" or monotonic() >= deadline:
+                    raise busy or ValueError("Процесс уже запущен") from None
+                sleep(0.02)
+        yield
+
+
 def worker_loop(
     name: str, loc: Location, permissions: Permissions, run: str, *, once: bool = False
 ) -> str:
     worker = Worker(name, loc, run)
     with ExitStack() as stack:
-        stack.enter_context(process_lock(loc.data / f"runtime-{name}.lock", Busy()))
+        stack.enter_context(_runtime_lock(loc.data / f"runtime-{name}.lock", Busy()))
         # Опрос и отправка несовместимы со сменой привязки и вторым таким же процессом.
         if name in ("bot", "sender"):
-            stack.enter_context(process_lock(loc.root / f"{name}.lock", Busy()))
+            stack.enter_context(_runtime_lock(loc.root / f"{name}.lock", Busy()))
         db = stack.enter_context(open_database(loc.database))
         event(db, run, name, "started")
         try:
@@ -185,7 +211,7 @@ def supervise(loc: Location, permissions: Permissions) -> None:
     cooldown: dict[str, float] = {}
     previous: Config | None = None
     next_tick = 0.0
-    with process_lock(loc.data / "runtime-run.lock"), open_database(loc.database) as db:
+    with _runtime_lock(loc.data / "runtime-run.lock"), open_database(loc.database) as db:
         event(db, run, "run", "started")
         try:
             while not (stop and stop(0)):

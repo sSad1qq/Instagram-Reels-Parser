@@ -123,8 +123,12 @@ class Wizard:
         with self.lock:
             self.last = time.monotonic()
             if self.process and self.process.poll() is not None and not self.task:
-                self.stop()
-                self.error = "Планировщик остановился. Проверьте настройки и запустите снова."
+                try:
+                    self.stop()
+                except ValueError as exc:
+                    self.error = str(exc)
+                else:
+                    self.error = "Планировщик остановился. Проверьте настройки и запустите снова."
             busy = not (self.task or self.process) and _other_process(self.loc)
             report = None
             if self.process and not self.task:
@@ -286,11 +290,20 @@ class Wizard:
                         process.wait(timeout=15)
                     except subprocess.TimeoutExpired:
                         process.kill()
-                        process.wait()
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            raise ValueError("Не удалось дождаться остановки Reels.") from None
             finally:
                 self.process = self.job = None
                 if job:
-                    job.close()
+                    job.close(
+                        lambda: (
+                            _other_process(self.loc)
+                            or lock_active(self.loc.data / "media.lock")
+                            or lock_active(self.loc.data / "collector.active")
+                        )
+                    )
 
     def close(self) -> None:
         with self.lock:

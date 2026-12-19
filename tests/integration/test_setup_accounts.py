@@ -257,7 +257,8 @@ class SetupCodexTests(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "Войдите"),
         ):
             codex(self.loc, login=True, progress=self.progress.append)
-        kill.assert_called_once_with(process.pid, signal.SIGKILL)
+        if sys.platform != "win32":
+            kill.assert_called_once_with(process.pid, signal.SIGKILL)
         self.assertEqual(list(self.folder.glob(".reels-login-*")), [])
         self.assertFalse(self.marker.exists())
 
