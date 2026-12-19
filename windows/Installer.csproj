@@ -17,7 +17,6 @@
     <PackageReference Include="Microsoft.Net.Compilers.Toolset" Version="5.0.0" PrivateAssets="All" />
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />
-    <Reference Include="Microsoft.CSharp" />
     <Compile Include="Installer.cs" />
   </ItemGroup>
 </Project>

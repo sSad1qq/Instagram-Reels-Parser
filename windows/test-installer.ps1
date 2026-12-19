@@ -35,8 +35,9 @@ function Test-ReelsVersion([string]$sha) {
     $id = (Get-Content -LiteralPath $active)[0]
     $folder = Join-Path "$root\v" $id
     if ((Get-Content "$folder\.ready") -ne $sha) { throw 'Неправильная активная версия' }
-    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
-    if ($shortcut.TargetPath -ne "$folder\Install Reels.exe") { throw 'Некорректный ярлык' }
+    if (!(Test-Path -LiteralPath $link)) { throw 'Ярлык не создан' }
+    $shortcut = (New-Object -ComObject Shell.Application).NameSpace($desktop).ParseName('Запустить Reels.lnk').GetLink
+    if ($shortcut.Path -ne "$folder\Install Reels.exe") { throw "Некорректный ярлык $($shortcut.Path)" }
     if (Test-Path $env:REELS_HOME) { throw 'Установка изменила личные данные' }
     if (Test-Path "$root\.install.*") { throw 'Остались временные файлы' }
 }

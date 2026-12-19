@@ -35,6 +35,12 @@ def check_installation() -> None:
                 sys.platform == "darwin" and platform.machine() == "arm64"
             ):
                 reason = "Не удалось загрузить библиотеки распознавания речи. Повторите установку."
+                if sys.platform == "win32":
+                    reason = (
+                        "Не удалось загрузить распознавание речи. Проверьте Microsoft Visual C++ "
+                        "Redistributable x64 (https://aka.ms/vs/17/release/vc_redist.x64.exe). "
+                        "После установки откройте Reels повторно."
+                    )
                 import_module("reels.adapters.media.speech")
             if sys.platform == "win32":
                 reason = "Не загружены компоненты Windows для управления процессами."

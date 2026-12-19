@@ -94,6 +94,8 @@ def publish(folder: Path, capture_id: str, files: tuple[MediaFile, ...]) -> list
 
 def recover_files(folder: Path, registered: Callable[[str], bool]) -> int:
     """Вызывать под блокировкой сборщика. Учитываем и недавние незавершённые файлы."""
+    if is_link(folder):
+        raise ValueError("Каталог файлов не должен быть ссылкой")
     total = 0
     before = time() - 86400
     for group in folder.iterdir():

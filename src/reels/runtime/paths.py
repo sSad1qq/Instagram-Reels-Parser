@@ -5,7 +5,7 @@ import re
 import sys
 from pathlib import Path
 
-from reels.private import is_link, private_mkdir
+from reels.private import is_link, is_private, private_mkdir
 
 
 def data_root(*, create: bool = True) -> Path:
@@ -27,6 +27,8 @@ def data_root(*, create: bool = True) -> Path:
         raise ValueError("Выберите каталог REELS_HOME вне репозитория")
     if create:
         private_mkdir(root, parents=True, exist_ok=True)
+    elif os.name == "nt" and root.exists() and not is_private(root, directory=True):
+        raise ValueError("Для данных Reels нужен личный каталог Windows")
     return root
 
 

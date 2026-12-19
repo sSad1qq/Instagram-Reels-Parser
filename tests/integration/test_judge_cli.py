@@ -8,6 +8,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from reels.adapters.codex.cli import Codex, _command, _failure, _run
@@ -206,7 +207,7 @@ class CodexTests(unittest.TestCase):
 
     def test_unsupported_sandbox_fails_closed(self) -> None:
         with (
-            patch("reels.adapters.codex.cli.sys.platform", "linux"),
+            patch("reels.adapters.codex.cli.sys", SimpleNamespace(platform="linux")),
             self.assertRaisesRegex(ValueError, "Mac"),
         ):
             self.client.check_login()

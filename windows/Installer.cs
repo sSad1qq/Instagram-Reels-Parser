@@ -4,6 +4,8 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -217,7 +219,7 @@ public sealed class Installer
             Unpack(archive, sha, dest);
             string uv = PrepareUv(work);
             Console.WriteLine("Готовим Python 3.13 и библиотеки. Первая установка займёт несколько минут…");
-            Execute(dest, uv, "sync --no-config --locked --managed-python --python 3.13 --no-dev --no-editable --extra probe --extra media");
+            Execute(dest, uv, "sync --link-mode copy --no-config --locked --managed-python --python 3.13 --no-dev --no-editable --extra probe --extra media");
             Execute(dest, Python, Check);
             File.WriteAllText(Path.Combine(dest, ".ready"), sha);
             Activate(id, work);
@@ -226,6 +228,33 @@ public sealed class Installer
         {
             if (current != id) Remove(dest);
         }
+    }
+
+    // IShellLinkW сохраняет пути на кириллице и при другой системной кодировке.
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+    class ShellLink { }
+
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellLinkW
+    {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size, IntPtr data, int flags);
+        void GetIDList(out IntPtr list);
+        void SetIDList(IntPtr list);
+        void GetDescription(IntPtr text, int size);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void GetWorkingDirectory(IntPtr path, int size);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string path);
+        void GetArguments(IntPtr args, int size);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string args);
+        void GetHotkey(out short key);
+        void SetHotkey(short key);
+        void GetShowCmd(out int command);
+        void SetShowCmd(int command);
+        void GetIconLocation(IntPtr path, int size, out int index);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path, int index);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, int reserved);
+        void Resolve(IntPtr window, int flags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
     }
 
     bool Shortcut()
@@ -237,24 +266,29 @@ public sealed class Installer
             {
                 string path = Path.Combine(dir, "Запустить Reels.lnk");
                 CheckPath(path);
-                dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-                dynamic link = shell.CreateShortcut(path);
                 if (File.Exists(path))
                 {
-                    string old = link.TargetPath;
+                    var existing = (IShellLinkW)new ShellLink();
+                    ((IPersistFile)existing).Load(path, 0);
+                    var buffer = new StringBuilder(1024);
+                    existing.GetPath(buffer, buffer.Capacity, IntPtr.Zero, 4);
+                    string old = buffer.ToString();
                     string id = Path.GetFileName(Path.GetDirectoryName(old));
                     if (String.IsNullOrEmpty(id) || Version(id) == "" ||
                         !String.Equals(old, Path.Combine(Folder(id), Launcher), StringComparison.OrdinalIgnoreCase))
                         continue;
                 }
-                link.TargetPath = target;
-                link.WorkingDirectory = root;
-                link.Arguments = "";
-                link.Save();
+                var link = (IShellLinkW)new ShellLink();
+                link.SetPath(target);
+                link.SetWorkingDirectory(root);
+                ((IPersistFile)link).Save(path, true);
                 Console.WriteLine("Для следующего запуска откройте «" + path + "».");
                 return true;
             }
-            catch (Exception) { /* Попробуем следующее расположение. */ }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine("Не удалось создать ярлык в «" + dir + "». " + e.Message);
+            }
         }
         Console.Error.WriteLine("Ярлык недоступен. Для следующего запуска используйте Install Reels.exe.");
         return false;
