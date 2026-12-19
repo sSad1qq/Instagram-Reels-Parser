@@ -32,10 +32,16 @@ def _path(folder: Path, capture_id: str, number: int) -> Path:
     return path
 
 
-def verify_file(folder: Path, capture_id: str, file: Artifact) -> Path:
+def locate_file(folder: Path, capture_id: str, file: Artifact) -> Path:
+    """Для списка проверяем наличие и размер, для выдачи вызываем verify_file."""
     path = _path(folder, capture_id, file.number)
     if not path.is_file() or path.stat().st_size != file.size:
         raise ValueError("Нет файла захвата или изменился его размер")
+    return path
+
+
+def verify_file(folder: Path, capture_id: str, file: Artifact) -> Path:
+    path = locate_file(folder, capture_id, file)
     with path.open("rb") as stream:
         if file_digest(stream, "sha256").hexdigest() != file.checksum:
             raise ValueError("Не совпала контрольная сумма файла")

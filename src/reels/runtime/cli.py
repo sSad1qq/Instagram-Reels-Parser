@@ -159,6 +159,10 @@ def main() -> None:
     mark = forms.add_parser("review", help="предложить показ для оценки через /review reels")
     mark.add_argument("--show", type=_number, required=True, help="номер показа из sender list")
     mark.add_argument("--trial", help="имя теста, обязательное при тестовой привязке")
+    viewer = commands.add_parser("viewer", help="открыть локальный каталог Reels для чтения")
+    viewer.add_argument("--trial", help="имя теста вместо рабочей базы")
+    viewer.add_argument("--port", type=int, default=8765, help="локальный порт, обычно 8765")
+    viewer.add_argument("--recipient", type=_number, help="если в базе несколько получателей")
     storage = commands.add_parser("storage", help="локальное хранилище SQLite")
     actions = storage.add_subparsers(dest="action", required=True)
     init = actions.add_parser("init", help="создать или обновить базу в каталоге данных")
@@ -226,6 +230,16 @@ def main() -> None:
         return
     if args.command == "demo":
         _demo()
+        return
+    if args.command == "viewer":
+        try:
+            from reels.runtime.viewer import serve
+        except ImportError:
+            parser.exit(1, "Установите каталог через uv sync --locked --extra viewer\n")
+        try:
+            serve(args.trial, args.port, args.recipient)
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            parser.exit(1, f"Ошибка каталога — {exc}\n")
         return
     if args.command == "media":
         from reels.runtime.media import media
