@@ -27,8 +27,7 @@ from reels.application.media import (
 from reels.application.probe import FRAME_COUNT
 from reels.domain.feed import FeedPolicy
 from reels.domain.preferences import (
-    ENGLISH_FOCUS,
-    ENGLISH_RULE_VERSION,
+    ENGLISH_RULES,
     FOCUSES,
     REVIEW_LIMIT,
     RULE_VERSION,
@@ -113,13 +112,15 @@ class Profile:
 
 
 def _rules(focus: str) -> str:
-    return ENGLISH_RULE_VERSION if focus == ENGLISH_FOCUS else RULE_VERSION
+    return ENGLISH_RULES.get(focus, RULE_VERSION)
 
 
 def _focus(row: sqlite3.Row) -> str:
     # Английский разговор — вариант правила взаимодействия в той же схеме БД.
-    if row["focus"] == "interaction" and row["rules"] == ENGLISH_RULE_VERSION:
-        return ENGLISH_FOCUS
+    if row["focus"] == "interaction":
+        for focus, rules in ENGLISH_RULES.items():
+            if row["rules"] == rules:
+                return focus
     return str(row["focus"])
 
 
@@ -176,7 +177,7 @@ def _save_version(db: sqlite3.Connection, owner: int, profile: Profile) -> int:
             _rules(profile.focus),
             FEATURE_VERSION,
             profile.fingerprint,
-            "interaction" if profile.focus == ENGLISH_FOCUS else profile.focus,
+            "interaction" if profile.focus in ENGLISH_RULES else profile.focus,
         ),
     ).lastrowid
     assert version
@@ -359,7 +360,7 @@ def select_batch(
         raise RuntimeError("Отбор требует отдельной транзакции")
     revision = db.execute("PRAGMA data_version").fetchone()[0]
     profile = _profile(db, owner)
-    if not profile.positives and profile.focus == ENGLISH_FOCUS:
+    if not profile.positives and profile.focus in ENGLISH_RULES:
         # При холодном старте обычный режим сразу создаёт карточки без проверки речи.
         limit = 0
     elif not profile.positives:
@@ -425,7 +426,9 @@ def load_policy(db: sqlite3.Connection, owner: int) -> FeedPolicy:
     with transaction(db):
         examples = english_examples(db, owner)
         if examples is None:
-            raise PreviewUnavailable("Настройка ленты требует режима english-interaction")
+            raise PreviewUnavailable(
+                "Для адаптации нужен режим english-interaction или english-innuendo"
+            )
         # Версия указывает только на активное правило и владельца. Свежие голоса
         # уже в examples. Готовность отбора для рассылки меняет только select.
         rule_id = db.execute(
@@ -442,7 +445,7 @@ def english_examples(db: sqlite3.Connection, owner: int) -> list[Example] | None
            ORDER BY id DESC LIMIT 1""",
         (owner,),
     ).fetchone()
-    if not row or _focus(row) != ENGLISH_FOCUS:
+    if not row or _focus(row) not in ENGLISH_RULES:
         return None
     return _profile(db, owner).examples
 

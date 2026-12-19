@@ -65,6 +65,7 @@ class Candidate:
     examples: list[dict[str, object]]
     guide: InteractionGuide | None = None
     english_only: bool = False
+    require_innuendo: bool = False
 
     def payload(self) -> str:
         data = {
@@ -81,6 +82,10 @@ class Candidate:
             if self.guide is None:
                 raise ValueError("Для отбора английской речи нужен режим общения")
             data["spoken_language"] = "en"
+        if self.require_innuendo:
+            if not self.english_only:
+                raise ValueError("Для проверки подтекста нужен английский диалог")
+            data["required_interaction"] = "adult_man_and_woman_dialogue_with_sexual_subtext"
         return json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
     def spec(self, capture: str, version: int, speech_job: int, model: str) -> JobSpec:

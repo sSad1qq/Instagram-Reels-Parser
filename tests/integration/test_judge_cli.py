@@ -101,6 +101,27 @@ class CodexTests(unittest.TestCase):
             candidate = replace(candidate, english_only=True)
             self.assertEqual(self.client.evaluate(candidate, (b"a", b"b"), MODEL), b"result")
 
+    def test_required_subtext_changes_the_prompt_schema_and_packet(self) -> None:
+        base = replace(self.candidate, guide=InteractionGuide(5, 3, 2, 1), english_only=True)
+        candidate = replace(base, require_innuendo=True)
+        self.assertNotEqual(candidate.payload(), base.payload())
+
+        def check(
+            root: Path, work: Path, args: list[str], prompt: bytes, *, home: Path | None = None
+        ) -> tuple[int, bytes, bytes]:
+            schema = json.loads((work / "schema.json").read_bytes())
+            self.assertIn("adult_man_and_woman", schema["required"])
+            self.assertIn("sexual_subtext", schema["required"])
+            self.assertNotIn("adult_flirt", schema["properties"])
+            self.assertIn("репликами обоих", prompt.decode())
+            self.assertNotIn("небольшой бонус", prompt.decode())
+            self.assertTrue(prompt.decode().endswith(candidate.payload()))
+            (work / "result.json").write_bytes(b"result")
+            return 0, b"", b""
+
+        with patch("reels.adapters.codex.cli._run", side_effect=check):
+            self.assertEqual(self.client.evaluate(candidate, (b"a", b"b"), MODEL), b"result")
+
     def test_inputs_stdin_order_read_only_and_temporary_files(self) -> None:
         seen = []
 

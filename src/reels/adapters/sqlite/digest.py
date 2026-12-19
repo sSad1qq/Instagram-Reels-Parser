@@ -31,7 +31,7 @@ from reels.domain.digest import (
     Selection,
     select,
 )
-from reels.domain.preferences import ENGLISH_RULE_VERSION
+from reels.domain.preferences import ENGLISH_RULES
 from reels.domain.preferences import RULE_VERSION as PREFERENCE_RULES
 from reels.domain.statistics import instant
 
@@ -86,7 +86,7 @@ def _approved(
         if saved["adult_flirt"] not in (0, 1):
             raise InvalidAnswer
         response.update(interaction=saved["interaction"], adult_flirt=bool(saved["adult_flirt"]))
-    verdict = validate(json.dumps(response, ensure_ascii=False).encode(), candidate)
+    verdict = validate(json.dumps(response, ensure_ascii=False).encode(), candidate, stored=True)
     signature = load_signature(db, row["capture_id"])
     if signature is None:
         raise Stale
@@ -129,8 +129,9 @@ def _inputs(
     if (
         version is None
         or not db.execute(
-            "SELECT 1 FROM preference_versions WHERE id = ? AND rules IN (?, ?) AND features = ?",
-            (version, PREFERENCE_RULES, ENGLISH_RULE_VERSION, FEATURE_VERSION),
+            """SELECT 1 FROM preference_versions
+               WHERE id = ? AND rules IN (?, ?, ?) AND features = ?""",
+            (version, PREFERENCE_RULES, *ENGLISH_RULES.values(), FEATURE_VERSION),
         ).fetchone()
     ):
         raise ValueError("Нет актуальной версии предпочтений. Повторите preferences select")

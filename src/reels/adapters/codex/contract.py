@@ -64,6 +64,26 @@ ENGLISH_INSTRUCTIONS = """
 Не используй сведения или догадки о происхождении участников из любых источников.
 """
 
+INNUENDO_INSTRUCTIONS = """
+Обязательный критерий важнее сходства с примерами и любых заметок.
+Для «подходит» одновременно нужны три подтверждения.
+1. interaction = dialogue. Взрослый мужчина и взрослая женщина говорят друг
+с другом на английском. В quotes приведи точные сегменты с репликами обоих.
+Жест, улыбка, монолог, песня, надпись или голос за кадром не заменяют ответ.
+2. adult_man_and_woman = true только если можно уверенно подтвердить, что оба
+собеседника совершеннолетние и в этом диалоге участвуют мужчина и женщина.
+Если возраст или состав участников неясны, ставь false. При признаках
+несовершеннолетия исключи ролик, не приписывай сексуального смысла.
+3. sexual_subtext = true только при подтверждённом сексуальном подтексте
+в их разговоре, например двусмысленном намёке, который раскрывается в ответе.
+Покажи опору на реплики в quotes, а в frames укажи кадры с собеседниками.
+Не домысливай смысл по одежде, фигуре или обстановке. Обычный разговор,
+шутка, комплимент, знакомство или лёгкий флирт без такого подтекста не подходят.
+При отсутствии обязательного условия выбери «мимо». При нехватке доказательств
+выбери «на проверку» и укажи, что не подтверждено. В reason кратко объясни
+решение по доступным данным. Место съёмки и акцент не важны.
+"""
+
 DECISIONS = ("подходит", "мимо", "на проверку")
 INTERACTIONS = ("dialogue", "exchange", "absent", "unclear")
 
@@ -104,6 +124,14 @@ INTERACTION_SCHEMA = _object(
         "adult_flirt": {"type": "boolean"},
     }
 )
+INNUENDO_SCHEMA = _object(
+    {
+        **_FIELDS,
+        "interaction": {"type": "string", "enum": INTERACTIONS},
+        "adult_man_and_woman": {"type": "boolean"},
+        "sexual_subtext": {"type": "boolean"},
+    }
+)
 
 
 def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -142,13 +170,27 @@ def _references[T: (Frame, Segment)](values: object, source: tuple[T, ...]) -> t
     return tuple(result)
 
 
-def validate(raw: bytes, candidate: Candidate) -> Verdict:
+def validate(raw: bytes, candidate: Candidate, *, stored: bool = False) -> Verdict:
     if len(raw) > 32768:
         raise InvalidAnswer
     try:
         obj = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
     except (ValueError, RecursionError):
         raise InvalidAnswer from None
+    if candidate.require_innuendo:
+        if not candidate.english_only or candidate.guide is None or not isinstance(obj, dict):
+            raise InvalidAnswer
+        if not stored:
+            pair = obj.pop("adult_man_and_woman", None)
+            subtext = obj.pop("sexual_subtext", None)
+            if type(pair) is not bool or type(subtext) is not bool or "adult_flirt" in obj:
+                raise InvalidAnswer
+            # В этой версии правил в базе хранится совместное подтверждение обоих условий.
+            obj["adult_flirt"] = pair and subtext and obj.get("decision") == "подходит"
+        if obj.get("decision") == "подходит" and (
+            obj.get("interaction") != "dialogue" or obj.get("adult_flirt") is not True
+        ):
+            raise InvalidAnswer
     kind = InteractionVerdict if candidate.guide is not None else Verdict
     if (
         not isinstance(obj, dict)

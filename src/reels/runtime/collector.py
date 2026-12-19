@@ -25,7 +25,7 @@ from reels.application.collector import (
     PreviewUnavailable,
 )
 from reels.application.probe import TARGET, Sample, summary
-from reels.domain.preferences import ENGLISH_RULE_VERSION
+from reels.domain.preferences import ENGLISH_RULES
 from reels.runtime.config import Location
 from reels.runtime.locks import process_lock
 from reels.runtime.paths import trial_directory
@@ -38,10 +38,10 @@ def feed_preview(
     if (
         not adapt_feed
         and not db.execute(
-            """SELECT 1 FROM preference_versions v WHERE rules = ?
+            """SELECT 1 FROM preference_versions v WHERE rules IN (?, ?)
            AND id = (SELECT max(id) FROM preference_versions
                      WHERE recipient_id = v.recipient_id)""",
-            (ENGLISH_RULE_VERSION,),
+            tuple(ENGLISH_RULES.values()),
         ).fetchone()
     ):
         return None

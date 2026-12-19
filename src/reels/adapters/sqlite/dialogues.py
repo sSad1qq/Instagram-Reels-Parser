@@ -7,7 +7,7 @@ from reels.adapters.sqlite.feed import available_feed_shows
 from reels.adapters.sqlite.outbox import Outbox
 from reels.adapters.sqlite.preferences import current_version
 from reels.domain.digest import select
-from reels.domain.preferences import ENGLISH_RULE_VERSION
+from reels.domain.preferences import ENGLISH_RULE_VERSION, INNUENDO_RULE_VERSION
 
 # Дополнительный реестр только для этого режима. Обычная очередь, старые базы и
 # просмотрщик схемы 15 не зависят от него. Связь сохраняется и после очистки журнала.
@@ -30,11 +30,14 @@ def _pending(outbox: Outbox, model: str) -> int | None:
            JOIN preference_versions v ON v.id=r.version_id AND v.recipient_id=d.recipient_id
            WHERE d.recipient_id=? AND d.state='pending' AND d.available_at_ms<=?
              AND r.decision='подходит' AND r.interaction='dialogue'
-             AND v.rules=? AND json_extract(j.inputs,'$.model')=?
+             AND v.rules=(SELECT rules FROM preference_versions
+                          WHERE recipient_id=d.recipient_id ORDER BY id DESC LIMIT 1)
+             AND (v.rules=? OR (v.rules=? AND r.adult_flirt=1))
+             AND json_extract(j.inputs,'$.model')=?
              AND NOT EXISTS (SELECT 1 FROM feedback_items f WHERE f.recipient_id=d.recipient_id
                              AND f.reel_code=d.reel_code)
            ORDER BY d.available_at_ms, d.id LIMIT 1""",
-        (outbox.recipient, outbox.clock_ms(), ENGLISH_RULE_VERSION, model),
+        (outbox.recipient, outbox.clock_ms(), ENGLISH_RULE_VERSION, INNUENDO_RULE_VERSION, model),
     ).fetchone()
     return int(row[0]) if row else None
 
@@ -64,9 +67,10 @@ def next_dialogue(outbox: Outbox, model: str, trial: str | None) -> int | None:
                    JOIN jobs j ON j.id=r.job_id
                    JOIN runtime_calls q ON q.job_id=j.id AND q.claim_no=j.claim_no
                    JOIN preference_versions v ON v.id=r.version_id
-                   WHERE r.version_id=? AND v.recipient_id=? AND v.rules=?
+                   WHERE r.version_id=? AND v.recipient_id=?
+                     AND (v.rules=? OR (v.rules=? AND r.adult_flirt=1))
                      AND r.decision='подходит' AND r.interaction='dialogue'""",
-                (version, owner, ENGLISH_RULE_VERSION),
+                (version, owner, ENGLISH_RULE_VERSION, INNUENDO_RULE_VERSION),
             )
         }
         entries = [

@@ -17,7 +17,7 @@ from reels.application.jobs import Job, JobSpec, Lease
 from reels.application.judge import ANALYSIS_VERSION, Candidate, Verdict
 from reels.application.media import SPEECH_VERSION, InvalidCapture, Segment, Transcript, speech_spec
 from reels.application.probe import FRAME_COUNT
-from reels.domain.preferences import ENGLISH_RULE_VERSION
+from reels.domain.preferences import ENGLISH_RULES, INNUENDO_RULE_VERSION
 
 # При нехватке речи этап завершается локально, без вымышленного ответа Codex.
 WAITING_JUDGMENTS = """
@@ -176,7 +176,8 @@ def load_candidate(
         [dict(m) for m in metrics],
         examples,
         candidate_guide(db, owner, version),
-        english_only=row["rules"] == ENGLISH_RULE_VERSION,
+        english_only=row["rules"] in ENGLISH_RULES.values(),
+        require_innuendo=row["rules"] == INNUENDO_RULE_VERSION,
     )
     return candidate.spec(key, version, row["speech_job_id"], model), candidate
 

@@ -22,6 +22,10 @@ from .test_judge import answer
 from .test_preferences import PreferenceFixture
 
 LINE = Segment(300, 1500, "How are you? I'm fine, thank you.")
+CONVERSATION = (
+    Segment(100, 900, "Want to come up for more than coffee?"),
+    Segment(950, 1600, "I hoped you would ask."),
+)
 
 
 class AutoDialoguesTests(PreferenceFixture):
@@ -50,11 +54,11 @@ class AutoDialoguesTests(PreferenceFixture):
             event(self.db, code, "feed", "match", rule_id=rule, position=1, elapsed_ms=30000)
         return show
 
-    def prepare(self, *codes: str) -> None:
+    def prepare(self, *codes: str, lines: tuple[Segment, ...] = (LINE,)) -> None:
         for code in codes:
             self.reel(code, self.rule)
         self.select()
-        speech = Transcript("speech", (LINE,))
+        speech = Transcript("speech", lines)
         run_jobs(self.queue, self.store.folder, "speech", 50, speech=lambda clip: speech)
 
     def verdict(self, candidate: Candidate, *_: object) -> bytes:
@@ -88,6 +92,86 @@ class AutoDialoguesTests(PreferenceFixture):
 
     def deliver(self) -> str:
         return _deliver(self.db, self.settings, self.store.folder, auto_dialogues=True)
+
+    def judge_innuendo(self, **fields: object) -> None:
+        self.rule = configure(self.db, self.owner, focus="english-innuendo")
+        self.prepare("Talk", lines=CONVERSATION)
+        fields.setdefault("interaction", "dialogue")
+        self.client.evaluate.side_effect = None
+        self.client.evaluate.return_value = answer(
+            "Talk", quotes=[asdict(line) for line in CONVERSATION], **fields
+        )
+        self.judge()
+        self.client.evaluate.assert_called_once()
+        candidate = self.client.evaluate.call_args.args[0]
+        self.assertTrue(candidate.english_only)
+        self.assertTrue(candidate.require_innuendo)
+
+    def assert_no_delivery(self) -> None:
+        self.assertEqual(self.deliver(), "idle")
+        self.assertIsNone(self.db.execute("SELECT id FROM deliveries").fetchone())
+        self.post.assert_not_called()
+
+    def assert_invalid_approval(self, **fields: object) -> None:
+        self.judge_innuendo(**fields)
+        outcomes = [r[0] for r in self.db.execute("SELECT outcome FROM judge_calls")]
+        self.assertEqual(outcomes, ["invalid"])
+        self.assertIsNone(self.db.execute("SELECT job_id FROM judgments").fetchone())
+        self.assert_no_delivery()
+
+    def test_innuendo_sends_confirmed_adult_dialogue_once(self) -> None:
+        self.judge_innuendo(adult_man_and_woman=True, sexual_subtext=True)
+        rows = self.db.execute("SELECT decision, interaction, adult_flirt FROM judgments")
+        self.assertEqual([tuple(r) for r in rows], [("подходит", "dialogue", 1)])
+        self.assertEqual(self.deliver(), "sent")
+        self.assertEqual(self.deliver(), "idle")
+        self.post.assert_called_once()
+        rows = self.db.execute("SELECT reel_code, attempts, state FROM deliveries")
+        self.assertEqual([tuple(r) for r in rows], [("Talk", 1, "sent")])
+
+    def test_innuendo_records_rejection_without_confirmation(self) -> None:
+        self.judge_innuendo(decision="мимо", adult_man_and_woman=False, sexual_subtext=False)
+        rows = self.db.execute("SELECT decision, adult_flirt FROM judgments")
+        self.assertEqual([tuple(r) for r in rows], [("мимо", 0)])
+        self.assert_no_delivery()
+
+    def test_innuendo_blocks_approval_without_confirmed_adults(self) -> None:
+        self.assert_invalid_approval(adult_man_and_woman=False, sexual_subtext=True)
+
+    def test_innuendo_blocks_approval_without_subtext(self) -> None:
+        self.assert_invalid_approval(adult_man_and_woman=True, sexual_subtext=False)
+
+    def test_innuendo_requires_both_fields(self) -> None:
+        self.assert_invalid_approval(sexual_subtext=True)
+
+    def test_innuendo_requires_boolean_confirmation(self) -> None:
+        self.assert_invalid_approval(adult_man_and_woman=True, sexual_subtext=1)
+
+    def test_innuendo_rejects_legacy_flirt_bonus(self) -> None:
+        self.assert_invalid_approval(adult_flirt=True)
+
+    def test_innuendo_requires_dialogue_even_with_both_confirmations(self) -> None:
+        self.assert_invalid_approval(
+            interaction="exchange", adult_man_and_woman=True, sexual_subtext=True
+        )
+
+    def test_innuendo_blocks_retry_approved_under_previous_profile(self) -> None:
+        self.prepare("Talk")
+        # Даже положительный бонус прежнего профиля не заменяет две независимые проверки.
+        self.client.evaluate.side_effect = None
+        self.client.evaluate.return_value = answer(
+            "Talk", interaction="dialogue", adult_flirt=True, quotes=[asdict(LINE)]
+        )
+        self.judge()
+        self.post.side_effect = [TemporaryError(60), self.post.return_value]
+        self.assertEqual(self.deliver(), "pending")
+        self.assertEqual(self.deliver(), "rate_limited")
+        configure(self.db, self.owner, focus="english-innuendo")
+        changed = self.db.execute("UPDATE deliveries SET available_at_ms=0 WHERE state='pending'")
+        self.assertEqual(changed.rowcount, 1)
+        self.assertEqual(self.deliver(), "idle")
+        self.post.assert_called_once()
+        self.client.evaluate.assert_called_once()
 
     def test_older_candidates_and_already_checked_shows_do_not_consume_quota(self) -> None:
         self.reel("Old")

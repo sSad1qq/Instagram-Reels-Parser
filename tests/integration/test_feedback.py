@@ -22,9 +22,10 @@ from reels.adapters.sqlite.control import (
     process_request,
 )
 from reels.adapters.sqlite.database import open_database
-from reels.adapters.sqlite.feedback import Feedback
+from reels.adapters.sqlite.feedback import LOCAL_FEEDBACK_SOURCE, Feedback
 from reels.adapters.sqlite.outbox import Outbox
-from reels.adapters.telegram.api import Telegram, TemporaryError
+from reels.adapters.sqlite.preferences import configure, current_version, load_policy
+from reels.adapters.telegram.api import Telegram, TelegramError, TemporaryError
 from reels.adapters.telegram.feedback import parse_choice
 from reels.application.collector import Limits
 from reels.application.feedback import Request
@@ -35,6 +36,7 @@ from .schema import remove_scene_changes
 from .test_bot import NAME, OWNER, TOKEN, message
 from .test_collector import example as capture
 from .test_outbox import show
+from .test_preferences import PreferenceFixture
 
 CODE = "Demo_01x"
 LINK = f"https://www.instagram.com/reel/{CODE}/"
@@ -83,6 +85,78 @@ def reason_reply(
         "date": 12345,
     }
     return message(number, text, user, reply_to_message=target, **changes)
+
+
+class LocalFeedbackTests(PreferenceFixture):
+    def test_local_rejection_preserves_offsets_and_updates_the_current_profile(self) -> None:
+        self.add("Good")
+        self.rate("Good", "yes")
+        self.add("First")
+        self.add("Second")
+        configure(self.db, self.owner, focus="english-interaction")
+        offset = next_offset(self.db, 23)
+        with self.assertRaises(TelegramError):
+            Telegram(f"{LOCAL_FEEDBACK_SOURCE}:" + "x" * 24)
+
+        revision = self.feedback.reject_local(2)
+        self.assertEqual(self.feedback.reject_local(2), revision)
+        self.assertGreater(self.feedback.reject_local(3), revision)
+        self.assertEqual(next_offset(self.db, 23), offset)
+        self.assertEqual(next_offset(self.db, BOT), 0)
+        rows = self.db.execute(
+            "SELECT update_id, command FROM bot_updates WHERE bot_id=? ORDER BY id",
+            (LOCAL_FEEDBACK_SOURCE,),
+        )
+        self.assertEqual([tuple(r) for r in rows], [(1, "feedback"), (2, "feedback")])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM feedback_messages").fetchone()[0], 1)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM deliveries").fetchone())
+        self.assertIsNone(self.db.execute("SELECT 1 FROM active_reviews").fetchone())
+        self.assertIsNone(Feedback(self.db, 8).current("First"))
+        row = self.feedback.current("First")
+        assert row
+        self.assertEqual((row["rating"], row["reason"], row["content_signal"]), ("no", None, -1))
+        history = self.feedback.request(Request("history", item_id=row["id"]))
+        self.assertIn("Харам · локально", history.text)
+        self.assertIsNone(current_version(self.db, self.owner))
+        policy = load_policy(self.db, self.owner)
+        self.assertEqual([e.positive for e in policy.examples], [True, False, False])
+        self.assertEqual(self.select()["negative"], 2)
+        with open_database(self.path) as reopened:
+            self.assertEqual(Feedback(reopened, self.owner).reject_local(2), revision)
+            self.assertEqual(reopened.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_local_rejection_requires_confirmed_capture_and_never_overwrites_a_vote(self) -> None:
+        self.add("Original")
+        show(self.db, 2, "Original")
+        self.add("Mismatch")
+        self.db.execute("UPDATE shows SET source_url=? WHERE id=3", (LINK,))
+        for number in (0, 2, 3, 999):
+            with self.subTest(show=number), self.assertRaises(ValueError):
+                self.feedback.reject_local(number)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM feedback_items").fetchone())
+        for rating in ("yes", "unsure"):
+            self.rate("Original", rating)
+            with self.assertRaisesRegex(ValueError, "другая оценка"):
+                self.feedback.reject_local(1)
+            self.assertEqual(self.feedback.card("Original").rating, rating)
+        self.rate("Original", "no", "style")
+        existing = self.feedback.card("Original")
+        self.assertEqual(self.feedback.reject_local(1), existing.revision)
+        self.assertEqual(self.feedback.card("Original").reason, "style")
+        self.assertIsNone(
+            self.db.execute(
+                "SELECT 1 FROM bot_updates WHERE bot_id=?", (LOCAL_FEEDBACK_SOURCE,)
+            ).fetchone()
+        )
+
+    def test_local_rejection_rolls_back_both_journal_and_review(self) -> None:
+        self.add("Original")
+        self.db.execute("""CREATE TEMP TRIGGER fail_vote BEFORE INSERT ON feedback_events
+                         BEGIN SELECT RAISE(ABORT, 'fail'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.feedback.reject_local(1)
+        self.assertIsNone(self.feedback.current("Original"))
+        self.assertIsNone(self.db.execute("SELECT 1 FROM bot_updates").fetchone())
 
 
 class FeedbackTests(unittest.TestCase):

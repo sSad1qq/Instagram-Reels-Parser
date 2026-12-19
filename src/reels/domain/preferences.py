@@ -11,7 +11,12 @@ from typing import Literal
 RULE_VERSION = "scenes-v2"
 ENGLISH_RULE_VERSION = RULE_VERSION + "-en-v1"
 ENGLISH_FOCUS = "english-interaction"
-FOCUSES = ("examples", "interaction", ENGLISH_FOCUS)
+INNUENDO_RULE_VERSION = RULE_VERSION + "-en-innuendo-v1"
+ENGLISH_RULES = {
+    ENGLISH_FOCUS: ENGLISH_RULE_VERSION,
+    "english-innuendo": INNUENDO_RULE_VERSION,
+}
+FOCUSES = ("examples", "interaction", *ENGLISH_RULES)
 MIN_SCORE = 0.50
 MIN_MARGIN = 0.05
 CAPTION_WEIGHT = 0.25
