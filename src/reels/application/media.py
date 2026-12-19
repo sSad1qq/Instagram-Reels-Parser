@@ -69,6 +69,30 @@ class Transcript:
     segments: tuple[Segment, ...] = ()
 
 
+_ENGLISH_WORDS = frozenset(
+    """a an the and or but so if because with from to of this that these those
+    i me my mine we us our you your yours he she they him her their it there
+    who what where when why how which can could should would will do does did
+    have has had is are was were am be been going get got yes yeah okay hey
+    hi hello please thank thanks sorry excuse really right want like love know
+    look tell let just good here now not don didn gonna wanna""".split()
+)
+
+
+def plausible_english(text: str) -> bool:
+    """Грубая проверка расшифровки. Смысл реплик и язык дальше проверяет модель."""
+    words = re.findall(r"[^\W\d_]+", text.casefold())
+    latin = [word for word in words if word.isascii()]
+    # На музыке и паузах распознавание иногда возвращает только фразу из титров.
+    if " ".join(latin) in {"thanks for watching", "thank you for watching", "thank you"}:
+        return False
+    return (
+        len(set(latin)) >= 3
+        and len(latin) >= 0.8 * len(words)
+        and not _ENGLISH_WORDS.isdisjoint(latin)
+    )
+
+
 def speech_spec(code: str, capture_id: str) -> JobSpec:
     # Исправление оценки в Telegram не меняет ни запись, ни версию распознавания.
     return JobSpec("speech", code, {"capture": capture_id, "version": SPEECH_VERSION})

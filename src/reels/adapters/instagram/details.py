@@ -110,7 +110,10 @@ def _lookup(page: Page, code: str, author: str | None, end: float) -> _Result:
     return _Result(reason, scrolls=count)
 
 
-def collect_details(page: Page, row: Sample) -> tuple[Details, dict[str, bytes]]:
+def collect_details(
+    page: Page, row: Sample, *, views_only: bool = False
+) -> tuple[Details, dict[str, bytes]]:
+    """Для сохранённой записи можно проверить только счётчик, без открытия публикации."""
     obs = row.observation
     if not obs or reel_code(obs.source_url) != obs.reel_code:
         raise ValueError("Для поиска нужна подтверждённая ссылка на Reel")
@@ -121,7 +124,7 @@ def collect_details(page: Page, row: Sample) -> tuple[Details, dict[str, bytes]]
     post, grid = _Result(), _Result()
     post_checked = views_checked = None
     matched_author = None
-    if not instant(row.published_at):
+    if not views_only and not instant(row.published_at):
         pages += 1
         post = _lookup(page, code, None, start + POST_SECONDS)
         post_checked = datetime.now(UTC)

@@ -88,12 +88,17 @@ class CodexTests(unittest.TestCase):
             self.assertIn("interaction", schema["required"])
             self.assertIn("adult_flirt", schema["required"])
             self.assertIn("живой разговор", prompt.decode())
+            self.assertEqual(
+                "Только живое общение на английском" in prompt.decode(), candidate.english_only
+            )
             self.assertTrue(prompt.decode().endswith(candidate.payload()))
             self.assertNotIn("interaction_profile", str(args))
             (work / "result.json").write_bytes(b"result")
             return 0, b"", b""
 
         with patch("reels.adapters.codex.cli._run", side_effect=check):
+            self.assertEqual(self.client.evaluate(candidate, (b"a", b"b"), MODEL), b"result")
+            candidate = replace(candidate, english_only=True)
             self.assertEqual(self.client.evaluate(candidate, (b"a", b"b"), MODEL), b"result")
 
     def test_inputs_stdin_order_read_only_and_temporary_files(self) -> None:

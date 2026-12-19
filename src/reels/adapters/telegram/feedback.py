@@ -31,6 +31,8 @@ def example(text: str, *, explicit: bool) -> Request | None:
 
 def review_request(arguments: str) -> Request | None:
     parts = arguments.split()
+    if parts == ["feed"]:
+        return Request("feed")
     if not parts or parts[0] not in ("reels", "history"):
         return None
     if any(not re.fullmatch(r"[1-9][0-9]{0,17}", p) for p in parts[1:]):

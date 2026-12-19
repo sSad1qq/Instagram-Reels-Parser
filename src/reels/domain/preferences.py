@@ -9,6 +9,9 @@ from typing import Literal
 
 # Стартовые параметры пилота. При изменении правил меняем и их версию.
 RULE_VERSION = "scenes-v2"
+ENGLISH_RULE_VERSION = RULE_VERSION + "-en-v1"
+ENGLISH_FOCUS = "english-interaction"
+FOCUSES = ("examples", "interaction", ENGLISH_FOCUS)
 MIN_SCORE = 0.50
 MIN_MARGIN = 0.05
 CAPTION_WEIGHT = 0.25
@@ -94,7 +97,7 @@ def _scene_matches(scene: Vector, examples: list[Example], positive: bool) -> li
     return nlargest(SCENE_NEIGHBORS, matches, key=lambda match: match.score)
 
 
-def _by_scene(scene: Vector, examples: list[Example]) -> Decision | None:
+def compare_scene(scene: Vector, examples: list[Example]) -> Decision | None:
     # Не смешиваем разные шкалы и не теряем контрпримеры без вектора сцены.
     if any(example.signature.scene is None for example in examples):
         return None
@@ -113,10 +116,22 @@ def _by_scene(scene: Vector, examples: list[Example]) -> Decision | None:
     return Decision("select", "similar", *scores)
 
 
+def plausible_scene(scene: Vector, examples: list[Example]) -> bool:
+    """По одному кадру отбрасываем лишь явные промахи. Полная проверка не меняется."""
+    match = compare_scene(scene, examples)
+    if match is None:
+        return True
+    assert match.scene_positive is not None and match.scene_negative is not None
+    return (
+        match.scene_positive >= 0.58
+        and round(match.scene_positive - match.scene_negative, 6) >= -0.02
+    )
+
+
 def evaluate(candidate: Signature, examples: list[Example]) -> Decision:
     """При равенстве остаётся первый пример в порядке исходных показов."""
     if candidate.scene is not None:
-        by_scene = _by_scene(candidate.scene, examples)
+        by_scene = compare_scene(candidate.scene, examples)
         if by_scene:
             return by_scene
     positive = negative = None

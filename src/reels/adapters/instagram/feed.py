@@ -48,6 +48,7 @@ def read(page: Page) -> Snapshot | str:
         comments=parse_metric(data["comments"]),
         reposts=parse_metric(data["reposts"]),
         shares=parse_metric(data["shares"]),
+        ai_label=data.get("aiLabel"),
         views=parse_metric(data["views"]),
     )
     return Snapshot(card, data)
@@ -191,6 +192,9 @@ def capture_frames(
 
 def next_card(page: Page, previous: Card) -> Snapshot:
     current = read(page)
+    if current == "Не удалось выделить один плеер":
+        # Прокрутка уже могла начаться, дожидаемся следующего устойчивого плеера.
+        return wait_card(page, previous)
     if isinstance(current, str):
         raise BrowserStopped(current)
     # Не пролистываем второй раз, если за время захвата карточка уже сменилась.

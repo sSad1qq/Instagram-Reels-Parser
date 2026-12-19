@@ -1,13 +1,32 @@
 """Данные одного захвата. Код ролика и файлы не попадают в журнал запуска."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal, Protocol
 
 from reels.application.probe import FRAME_COUNT, Sample
+from reels.domain.feed import FeedPolicy, FeedResult
+from reels.domain.preferences import Vector
 
 QUEUE_LIMIT = 100
 CLIP_SECONDS = 30
 MAX_CLIP_BYTES = 24 * 1024 * 1024
 MAX_MEDIA_BYTES = 5_000_000_000
+
+
+class Preview(Protocol):
+    """Короткая проверка только выбранного плеера, без файлов и сетевых запросов."""
+
+    def scene(self, jpeg: bytes) -> bool: ...
+
+    def speech(self, clip: bytes) -> Literal["english", "other", "unclear"]: ...
+
+
+@dataclass(frozen=True)
+class AdaptivePreview:
+    policy: FeedPolicy
+    vector: Callable[[bytes], Vector | None]
+    preview: Preview
 
 
 class CollectionPaused(Exception):
@@ -16,6 +35,10 @@ class CollectionPaused(Exception):
 
 class ManualPause(CollectionPaused):
     """Партию можно продолжить после команды владельца."""
+
+
+class PreviewUnavailable(CollectionPaused):
+    """Не начинаем полную запись, если обязательная проверка не работает."""
 
 
 @dataclass(frozen=True)
@@ -41,6 +64,7 @@ class Capture:
     files: tuple[MediaFile, ...] = ()
     has_audio: bool | None = None
     recording_issues: tuple[str, ...] = ()
+    feed: FeedResult | None = None
 
     def validate(self) -> None:
         if self.sample.observation is None:

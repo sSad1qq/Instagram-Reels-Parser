@@ -159,7 +159,22 @@ class OutboxTests(unittest.TestCase):
             self.assertIn(part, card.text)
         self.assertNotIn("12 500", card.text)
         self.assertNotIn("Лайки", card.text)
+        self.assertIn("Просмотры ≈ 1 200", video_caption(card.text))
         self.assertEqual(reel_url(card.reel_code), "https://www.instagram.com/reel/Demo_01x/")
+
+    def test_unknown_views_do_not_block_a_card_or_use_likes(self) -> None:
+        obs = replace(
+            synthetic_observation(),
+            source_url="/reel/Demo_01x/",
+            position=2,
+            views=None,
+            likes=Metric(raw="85", value=85),
+        )
+        save_sample(self.db, obs.session_id, Sample(2, obs, None))
+        card = self.box.enqueue(2, "Выбран вручную")
+        self.assertIn("Просмотры — нет данных", card.text)
+        self.assertIn("Лайки — 85", card.text)
+        self.assertEqual(card.state, "pending")
 
     def test_publication_day_survives_video_truncation_and_repeated_show(self) -> None:
         show(self.db, 2)

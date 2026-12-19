@@ -49,9 +49,15 @@ class BrowserTests(unittest.TestCase):
             page.route("**/*", serve)
             page.goto(FEED)
             sample, _ = capture(page, "offline", 1, wait_card(page))
+            views, evidence = collect_details(page, sample, views_only=True)
+            self.assertEqual(views.pages, 1)
+            self.assertIsNone(views.post_checked_at)
+            self.assertEqual(set(evidence), {"views"})
+            self.assertEqual(views.author_index, 0)
             extra, _ = collect_details(page, sample)
         self.assertEqual(extra.post_time, "2026-01-02T10:00:00Z")
         self.assertTrue(extra.profile_views and extra.profile_views.value == 120_000)
+        self.assertEqual(views.profile_views, extra.profile_views)
         complete = replace(sample, details=extra)
         with TemporaryDirectory() as work:
             path = Path(work) / "offline.sqlite3"
@@ -65,6 +71,7 @@ class BrowserTests(unittest.TestCase):
                 card = feedback.request(Request("reels"))
                 digest = Outbox(db, 8).enqueue(1, "Тест")
                 for text in (card.text, digest.text):
+                    self.assertIn("Просмотры ≈ 120 000", text)
                     self.assertIn("Опубликовано 02.01.2026 10:00 UTC", text)
 
     def test_collection_saves_publication_day_without_inventing_a_time(self) -> None:
@@ -699,6 +706,184 @@ class BrowserTests(unittest.TestCase):
         page.goto(FEED)
         return page, wait_card(page)
 
+    def test_platform_ai_badges_skip_both_sources_before_recording_or_preview(self) -> None:
+        from unittest.mock import Mock, patch
+
+        from reels.adapters.instagram.collector import from_browser, record, screen
+        from reels.adapters.instagram.feed import read
+
+        page, snap = self._recording_page(autoplay=True)
+        page.evaluate("""() => {
+            const article = document.querySelector('article');
+            article.querySelector('h1').innerHTML = '<button>AI content</button>';
+            article.insertAdjacentHTML('beforeend', '<button hidden>AI content</button>' +
+                '<button style="opacity:0">AI-generated profile</button>' +
+                '<button>Discussion of AI content</button>');
+            article.insertAdjacentHTML('afterend', '<button>AI content</button>');
+        }""")
+        control = read(page)
+        assert not isinstance(control, str)
+        self.assertIsNone(control.card.ai_label)
+        page.evaluate("""() => {
+            const button = document.createElement('button');
+            button.id = 'badge';
+            button.innerHTML = '<span dir="auto"><span></span></span>';
+            document.querySelector('article a').after(button);
+        }""")
+        preview = Mock()
+        with (
+            patch("reels.adapters.instagram.collector.open_page", return_value=page),
+            patch("reels.adapters.instagram.collector.record") as record_mock,
+            patch("reels.adapters.instagram.collector.collect_details") as details,
+        ):
+            for text, code, label in (
+                ("AI content", None, "AI content"),
+                ("AI‑generated profile", snap.card.code, "AI-generated profile"),
+            ):
+                page.evaluate("t => document.querySelector('#badge span span').innerText=t", text)
+                marked = read(page)
+                assert not isinstance(marked, str)
+                reason = f"метка Instagram {label}"
+                self.assertEqual(screen(page, marked, preview), reason)
+                self.assertEqual(record(page, "manual", 1, marked, 30).sample.reason, reason)
+                reel = next(
+                    from_browser(
+                        page.context, "test", code=code, extended=True, seconds=30, preview=preview
+                    )
+                )
+                self.assertEqual(reel.sample.reason, reason)
+                self.assertEqual(reel.files, ())
+                self.assertIsNone(reel.sample.observation)
+            preview.scene.assert_not_called()
+            preview.speech.assert_not_called()
+            record_mock.assert_not_called()
+            details.assert_not_called()
+
+    def test_english_screen_skips_without_full_capture_and_checks_again_after_speech(self) -> None:
+        from unittest.mock import Mock, patch
+
+        from reels.adapters.instagram.collector import from_browser, screen
+        from reels.adapters.instagram.feed import wait_card
+
+        page, snap = self._recording_page(autoplay=True)
+        preview = Mock()
+        preview.scene.return_value = False
+        with (
+            patch("reels.adapters.instagram.collector.open_page", return_value=page),
+            patch("reels.adapters.instagram.collector.record") as record,
+            patch("reels.adapters.instagram.collector.collect_details") as details,
+        ):
+            reel = next(
+                from_browser(
+                    page.context, "test", code=None, extended=True, seconds=30, preview=preview
+                )
+            )
+            self.assertEqual(reel.sample.reason, "сцена не похожа на примеры")
+            self.assertEqual(reel.files, ())
+            repeat = next(
+                from_browser(
+                    page.context,
+                    "repeat",
+                    code=None,
+                    extended=True,
+                    seconds=30,
+                    known=lambda code: True,
+                    preview=preview,
+                )
+            )
+            self.assertEqual(repeat.sample.reason, "ролик уже сохранён")
+            preview.scene.assert_called_once()
+            preview.speech.assert_not_called()
+            record.assert_not_called()
+            details.assert_not_called()
+        page.evaluate("""async () => {
+            const osc = dest.context.createOscillator();
+            osc.connect(dest); osc.start();
+            await dest.context.resume();
+        }""")
+        preview.scene.return_value = True
+        preview.speech.return_value = "other"
+        self.assertEqual(screen(page, snap, preview), "английская речь не подтверждена")
+        preview.speech.assert_called_once()
+        self.assertTrue(preview.speech.call_args.args[0].startswith(b"\x1aE\xdf\xa3"))
+
+        def swipe(data: bytes) -> str:
+            page.keyboard.press("ArrowDown")
+            return "english"
+
+        preview.speech.side_effect = swipe
+        self.assertEqual(screen(page, snap, preview), "смена карточки при проверке речи")
+        self.assertNotEqual(wait_card(page).card.code, snap.card.code)
+
+    def test_preview_rechecks_only_uncertain_speech_and_leaves_no_files(self) -> None:
+        from base64 import b64encode
+        from unittest.mock import Mock, patch
+
+        from reels.adapters.instagram.collector import screen
+        from reels.adapters.instagram.feed import Snapshot
+        from reels.application.probe import Card
+
+        snap = Snapshot(Card(7, "New", "", ("user",)), {"clip": {}})
+        page, preview = Mock(), Mock()
+        handle = page.evaluate_handle.return_value
+        data = {"data": b64encode(b"sample").decode(), "hasAudio": True}
+        with patch("reels.adapters.instagram.collector.read", return_value=snap):
+            for result, reason in (
+                ("english", None),
+                ("unclear", "английская речь не подтверждена"),
+            ):
+                preview.speech.side_effect = ("unclear", result)
+                handle.evaluate.side_effect = (3, data, 6, data)
+                self.assertEqual(screen(page, snap, preview), reason)
+                self.assertEqual(
+                    [call.args[1]["seconds"] for call in page.evaluate_handle.call_args_list],
+                    [3, 6],
+                )
+                self.assertEqual(handle.dispose.call_count, 2)
+                page.reset_mock()
+            handle.evaluate.side_effect = (3, {"issue": "denied"})
+            self.assertEqual(screen(page, snap, preview), "нет звука для проверки речи")
+            handle.dispose.assert_called_once()
+
+    def test_next_card_waits_for_scroll_already_in_progress(self) -> None:
+        from unittest.mock import Mock, patch
+
+        from reels.adapters.instagram.feed import next_card
+        from reels.application.probe import Card
+
+        page = Mock()
+        previous = Card(7, "Old", "", ("user",))
+        with (
+            patch(
+                "reels.adapters.instagram.feed.read", return_value="Не удалось выделить один плеер"
+            ),
+            patch("reels.adapters.instagram.feed.wait_card") as wait,
+        ):
+            self.assertIs(next_card(page, previous), wait.return_value)
+            wait.assert_called_once_with(page, previous)
+            page.keyboard.press.assert_not_called()
+
+    def test_direct_example_does_not_depend_on_feed_preview(self) -> None:
+        from unittest.mock import Mock, patch
+
+        from reels.adapters.instagram.collector import from_browser
+
+        page, snap = self._recording_page(autoplay=True)
+        preview = Mock()
+        with patch("reels.adapters.instagram.collector.open_page", return_value=page):
+            reel = next(
+                from_browser(
+                    page.context,
+                    "example",
+                    code=snap.card.code,
+                    extended=False,
+                    seconds=2,
+                    preview=preview,
+                )
+            )
+        self.assertIsNotNone(reel.sample.observation)
+        self.assertFalse(preview.mock_calls)
+
     def test_empty_webm_retries_all_frames_on_same_player(self) -> None:
         from base64 import b64encode
 
@@ -897,7 +1082,7 @@ class BrowserTests(unittest.TestCase):
         from reels.adapters.instagram.browser import BrowserStopped
         from reels.adapters.instagram.collector import from_browser
         from reels.adapters.sqlite.database import open_database
-        from reels.application.collector import CollectionPaused
+        from reels.application.collector import CollectionPaused, Preview
         from reels.runtime.collector import _exclusive, collect
         from reels.runtime.paths import trial_directory
 
@@ -935,9 +1120,17 @@ class BrowserTests(unittest.TestCase):
                 extended: bool,
                 seconds: int,
                 known: Callable[[str], bool],
+                preview: Preview | None,
             ) -> object:
+                self.assertIsNone(preview)
                 return from_browser(
-                    ctx, session, code=code, extended=extended, seconds=seconds, known=known
+                    ctx,
+                    session,
+                    code=code,
+                    extended=extended,
+                    seconds=seconds,
+                    known=known,
+                    preview=preview,
                 )
 
             with patch("reels.runtime.collector.instagram", side_effect=browser_source):

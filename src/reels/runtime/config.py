@@ -26,6 +26,8 @@ class Permissions:
     poll: bool = False
     send: bool = False
     apply_cleanup: bool = False
+    adapt_feed: bool = False
+    auto_dialogues: bool = False
 
 
 @dataclass(frozen=True)

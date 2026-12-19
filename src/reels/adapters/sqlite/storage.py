@@ -170,6 +170,20 @@ def history(db: sqlite3.Connection, reel_code: str) -> list[Sample]:
     return [_read(db, row) for row in rows]
 
 
+def latest_views(db: sqlite3.Connection, reel_code: str) -> Metric | None:
+    """У ручной карточки есть код Reel, у повторных показов могут быть новые замеры."""
+    row = db.execute(
+        """SELECT m.raw, m.value, m.rounded FROM shows s
+           JOIN measurements m ON m.show_id = s.id
+           WHERE s.reel_code = ? AND m.field = 'views'
+           ORDER BY m.measured_at DESC, s.id DESC LIMIT 1""",
+        (reel_code,),
+    ).fetchone()
+    if row is None:
+        return None
+    return Metric(raw=row["raw"], value=row["value"], rounded=bool(row["rounded"]))
+
+
 def publication_time(db: sqlite3.Connection, reel_code: str) -> str | None:
     """Дата по коду Reel. Повторный показ без даты не затирает известную."""
     rows = db.execute(

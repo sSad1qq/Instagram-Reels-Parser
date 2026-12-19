@@ -42,7 +42,9 @@ def source_message(reason: str) -> str:
     return "Проверь причину остановки на компьютере."
 
 
-def reply(command: Command, status: Status, *, active: bool, trial: str | None) -> str:
+def reply(
+    command: Command, status: Status, *, active: bool, trial: str | None, scheduled: bool = False
+) -> str:
     lines = [f"Тест · {trial}"] if trial else []
     if command in ("help", "pair"):
         lines.extend(
@@ -52,6 +54,7 @@ def reply(command: Command, status: Status, *, active: bool, trial: str | None) 
                 "/pause — остановиться перед следующим показом",
                 "/resume — снять ручную паузу",
                 "/review — сверить спорные отправки",
+                "/review feed — оценить один новый ролик из ленты",
                 "/review reels — начать проверку. После оценки пришлю следующий ролик.",
                 f"После «{RATINGS['no']}» выбери причину или нажми «{CUSTOM_REASON}» "
                 "и ответь на вопрос.",
@@ -73,7 +76,9 @@ def reply(command: Command, status: Status, *, active: bool, trial: str | None) 
         lines.append("Для проверки запусти collect с --resume.")
     elif status.enabled and active:
         lines.append("🟢 Сборщик запущен")
-    if not active:
+    if scheduled:
+        lines.append("Сбор по расписанию включён.")
+    elif not active:
         lines.append("Сборщик не запущен. Для новой партии запусти collect.")
 
     if command == "status":

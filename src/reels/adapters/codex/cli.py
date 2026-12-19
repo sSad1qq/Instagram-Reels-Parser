@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from reels.adapters.codex.contract import (
+    ENGLISH_INSTRUCTIONS,
     INSTRUCTIONS,
     INTERACTION_INSTRUCTIONS,
     INTERACTION_SCHEMA,
@@ -282,6 +283,8 @@ class Codex:
             if candidate.guide is not None:
                 schema = INTERACTION_SCHEMA
                 instructions += INTERACTION_INSTRUCTIONS
+                if candidate.english_only:
+                    instructions += ENGLISH_INSTRUCTIONS
             (work / "schema.json").write_text(json.dumps(schema), encoding="utf-8")
             args = [
                 "exec",

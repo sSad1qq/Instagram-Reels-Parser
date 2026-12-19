@@ -32,6 +32,7 @@ class Card:
     conflict: bool = False
     reposts: Metric | None = None
     shares: Metric | None = None
+    ai_label: str | None = None
 
 
 @dataclass(frozen=True)

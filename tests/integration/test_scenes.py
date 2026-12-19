@@ -11,6 +11,7 @@ from reels.adapters.sqlite.preferences import (
     candidate_guide,
     configure,
     current_version,
+    english_examples,
     preferences_status,
     prepare_scenes,
     select_batch,
@@ -30,6 +31,37 @@ def scene(x: float) -> bytes:
 
 
 class SceneTests(PreferenceFixture):
+    def test_english_focus_does_not_queue_unchecked_cold_start(self) -> None:
+        self.add("New")
+        configure(self.db, self.owner, focus="english-interaction")
+        self.assertEqual(self.select()["review"], 0)
+        self.assertIsNone(self.feedback.current("New"))
+        self.assertEqual(self.speech_count(), 0)
+        self.add("Good")
+        self.rate("Good", "yes")
+        self.assertEqual(self.select()["select"], 1)
+        self.assertEqual(self.speech_count(), 1)
+        self.assertIsNone(self.feedback.current("New"))
+
+    def test_english_focus_is_scoped_and_survives_new_feedback(self) -> None:
+        self.add("Good")
+        self.rate("Good", "yes")
+        first = configure(self.db, self.owner, focus="interaction")
+        self.assertIsNone(english_examples(self.db, self.owner))
+        version = configure(self.db, self.owner, focus="english-interaction")
+        self.assertNotEqual(first, version)
+        self.assertEqual(configure(self.db, self.owner), version)
+        self.assertIsNone(english_examples(self.db, self.owner + 1))
+        self.add("Second")
+        self.rate("Second", "yes")
+        self.assertIsNone(current_version(self.db, self.owner))
+        self.assertEqual(len(english_examples(self.db, self.owner) or []), 2)
+        self.assertNotEqual(self.select()["version"], version)
+        status = preferences_status(self.db, self.owner, 1)
+        self.assertEqual(status["focus"], "english-interaction")
+        configure(self.db, self.owner, focus="interaction")
+        self.assertIsNone(english_examples(self.db, self.owner))
+
     def test_strongest_scene_uses_limited_judge_calls_first(self) -> None:
         for i in range(3):
             save_scene(self.db, self.add(f"Positive{i}"), scene(1))

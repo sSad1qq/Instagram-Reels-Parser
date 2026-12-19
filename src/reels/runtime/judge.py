@@ -33,7 +33,7 @@ from reels.application.judge import (
     Paused,
     check_model,
 )
-from reels.application.media import InvalidCapture, Transcript
+from reels.application.media import InvalidCapture, Transcript, plausible_english
 from reels.runtime.bot import Settings
 from reels.runtime.locks import process_lock
 from reels.runtime.paths import data_root, trial_directory
@@ -118,6 +118,7 @@ def run_judge(
     retry: bool = False,
     model: str = MODEL,
     reserve_call: Callable[[Lease], bool] | None = None,
+    feed_shows: set[int] | None = None,
 ) -> dict[str, object]:
     check_model(model)
     if retry and show is None:
@@ -130,6 +131,8 @@ def run_judge(
     counts: Counter[str] = Counter()
     processed = 0
     for version, number in targets(queue, owner, show):
+        if feed_shows is not None and number not in feed_shows:
+            continue
         revision = queue.db.execute("PRAGMA data_version").fetchone()[0]
         try:
             spec, candidate = load_candidate(queue.db, owner, version, number, model)
@@ -138,6 +141,8 @@ def run_judge(
             break
         except ValueError:
             counts["damaged"] += 1
+            continue
+        if feed_shows is not None and not candidate.english_only:
             continue
         job = request_judgment(queue, spec)
         if job.state == "done":
@@ -150,6 +155,12 @@ def run_judge(
             counts[queue.get(job.id).state] += 1
             continue
         try:
+            if candidate.english_only and not plausible_english(
+                " ".join(part.text for part in candidate.speech.segments)
+            ):
+                queue.complete(lease, "insufficient_speech")
+                counts["insufficient_speech"] += 1
+                continue
             status = _process(
                 queue, owner, folder, lease, number, candidate, executor, revision, reserve_call
             )
