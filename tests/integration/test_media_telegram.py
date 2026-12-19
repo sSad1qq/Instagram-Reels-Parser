@@ -110,6 +110,7 @@ class VideoTests(unittest.TestCase):
         self.assertEqual(body["chat_id"], OWNER)
         self.assertTrue(body["supports_streaming"])
         self.assertIn("Фрагмент", body["caption"])
+        self.assertIn("Просмотры ≈ 12 500", body["caption"])
         data = body["video"]
         self.assertLess(data.index(b"moov"), data.index(b"mdat"))
         with av.open(BytesIO(data), mode="r") as video:
@@ -159,10 +160,12 @@ class VideoTests(unittest.TestCase):
         second = step(click(2, yes), 402, "sendVideo")
         self.assertIn("Next", second["caption"])
         self.assertIn("Опубликовано 30.12.2025\n", second["caption"])
+        self.assertIn("Просмотры ≈ 12 500", second["caption"])
         self.assertNotEqual(first["video"], second["video"])
         yes = second["reply_markup"]["inline_keyboard"][1][0]["callback_data"]
         last = step(click(3, yes, 402), 403, "sendMessage")
         self.assertIn("Опубликовано 31.12.2025 12:00 UTC", last["text"])
+        self.assertIn("Просмотры ≈ 12 500", last["text"])
         self.assertIn("Last", last["reply_markup"]["inline_keyboard"][0][0]["url"])
         self.assertNotIn("video", last)
         self.assertEqual(

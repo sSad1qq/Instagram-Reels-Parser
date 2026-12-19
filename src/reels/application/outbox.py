@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from reels.application.probe import Sample
-from reels.application.text import publication_line
+from reels.application.text import publication_line, views_line
 
 State = Literal["pending", "sending", "sent", "failed", "unknown"]
 Outcome = Literal["sent", "rate_limited", "rejected", "unknown", "interrupted"]
@@ -70,12 +70,12 @@ def card_text(
     lines = [f"Тест · {trial}"] if trial else []
     lines.append("🎬 Reel" + (f" · {authors}" if authors else ""))
     # Начало сообщения сохраняется при сокращении длинной подписи к видео.
+    lines.append(views_line(stats.views))
     lines.append(publication_line(published_at or stats.published_at))
     if caption := _line(sample.caption or "", 350):
         lines.extend(("", caption))
     metrics = []
     for label, metric in (
-        ("Просмотры", stats.views),
         ("Лайки", obs.likes),
         ("Комментарии", obs.comments),
         ("Репосты", obs.reposts),

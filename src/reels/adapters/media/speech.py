@@ -1,5 +1,6 @@
 """Локальная расшифровка. Дорожка существует только в памяти этого процесса."""
 
+from io import BytesIO
 from pathlib import Path
 
 import av
@@ -41,7 +42,13 @@ def model_path(*, download: bool = False) -> Path:
         raise ModelUnavailable("Сначала выполните reels media download") from exc
 
 
-def decode_audio(path: Path) -> tuple[int, NDArray[np.float32]]:
+def load_model() -> WhisperModel:
+    return WhisperModel(
+        str(model_path()), device="cpu", compute_type="int8", cpu_threads=3, local_files_only=True
+    )
+
+
+def decode_audio(path: Path | BytesIO) -> tuple[int, NDArray[np.float32]]:
     """Моно 16 кГц. Пропуски на шкале записи заполняем нулями, без сжатия времени."""
     signal = np.zeros(_MAX_SAMPLES, dtype=np.float32)
     first = _MAX_SAMPLES
@@ -64,7 +71,7 @@ def decode_audio(path: Path) -> tuple[int, NDArray[np.float32]]:
         end = max(end, start + len(data))
 
     try:
-        with av.open(path, format="webm") as container:
+        with av.open(path, mode="r", format="webm") as container:
             if len(container.streams.audio) != 1:
                 raise InvalidCapture
             for frame in container.decode(audio=0):
@@ -92,13 +99,7 @@ class Speech:
             return Transcript("silence")
         try:
             if self.model is None:
-                self.model = WhisperModel(
-                    str(model_path()),
-                    device="cpu",
-                    compute_type="int8",
-                    cpu_threads=3,
-                    local_files_only=True,
-                )
+                self.model = load_model()
             segments, _ = self.model.transcribe(
                 signal,
                 vad_filter=True,

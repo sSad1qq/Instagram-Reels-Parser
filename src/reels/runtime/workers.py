@@ -10,6 +10,8 @@ from pathlib import Path
 from reels.adapters.codex.cli import Codex
 from reels.adapters.sqlite.collector import CollectorStore
 from reels.adapters.sqlite.control import collection_enabled
+from reels.adapters.sqlite.dialogues import next_dialogue
+from reels.adapters.sqlite.feed import unchecked_feed_shows
 from reels.adapters.sqlite.jobs import JobQueue
 from reels.adapters.sqlite.outbox import Outbox
 from reels.adapters.sqlite.preferences import current_version, manual_batch, select_batch
@@ -22,9 +24,9 @@ from reels.adapters.sqlite.runtime import (
     waiting_for_judge,
 )
 from reels.adapters.telegram.api import Telegram
-from reels.application.collector import Capture, CollectionPaused, Limits
+from reels.application.collector import Capture, CollectionPaused, Limits, PreviewUnavailable
 from reels.application.jobs import Lease
-from reels.application.judge import Executor
+from reels.application.judge import MODEL, Executor
 from reels.application.media import Features, Source, TimedFile, Transcript
 from reels.runtime.bot import Settings, poll
 from reels.runtime.config import Config, Location
@@ -43,6 +45,8 @@ def collect_session(
     captures: Iterator[Capture],
     config: Config,
     running: Callable[[], bool],
+    *,
+    feed_owner: int | None = None,
 ) -> str:
     """После остановки дорабатываем остаток сеанса, не начинаем партию заново."""
     for position in range(offset + 1, size + 1):
@@ -52,7 +56,7 @@ def collect_session(
             return "source_paused"
         if not collection_enabled(store.db):
             return "manual_pause"
-        backlog = store.backlog() + waiting_for_judge(store.db)
+        backlog = store.backlog() + waiting_for_judge(store.db, feed_owner=feed_owner)
         blocked = pressure(store.db, store.limits, config.resume_percent, backlog, store.used)
         if blocked:
             return blocked + "_limit"
@@ -92,6 +96,9 @@ def _collect(
     location: Location,
     config: Config,
     running: Callable[[], bool],
+    *,
+    adapt_feed: bool = False,
+    auto_dialogues: bool = False,
 ) -> str:
     pending = next_session(db)
     if pending is None:
@@ -101,6 +108,7 @@ def _collect(
         return "waiting_schedule"
     from reels.adapters.instagram.browser import BrowserStopped
     from reels.adapters.instagram.collector import instagram
+    from reels.runtime.collector import feed_preview
 
     data = location.data
     with (
@@ -108,26 +116,44 @@ def _collect(
         process_lock(data / "collector.active", Busy()),
     ):
         store = CollectorStore(db, data, Limits(config.queue_limit, config.media_bytes))
-        source = instagram(
-            location.root,
-            session,
-            chrome=config.chrome,
-            code=None,
-            extended=True,
-            seconds=config.clip_seconds,
-            known=store.known,
-        )
+        if store.paused():
+            return "source_paused"
+        if not collection_enabled(db):
+            return "manual_pause"
         try:
+            source = instagram(
+                location.root,
+                session,
+                chrome=config.chrome,
+                code=None,
+                extended=True,
+                seconds=config.clip_seconds,
+                known=store.known,
+                preview=None
+                if config.manual_review
+                else feed_preview(db, location, adapt_feed=adapt_feed),
+            )
             with closing(source):
 
                 def current() -> bool:
                     pending_now = next_session(db)
                     return running() and pending_now is not None and pending_now[0] == slot
 
-                return collect_session(store, session, size, offset, source, config, current)
+                return collect_session(
+                    store,
+                    session,
+                    size,
+                    offset,
+                    source,
+                    config,
+                    current,
+                    feed_owner=location.binding().owner if auto_dialogues else None,
+                )
         except BrowserStopped as exc:
             store.pause(str(exc))
             return "source_paused"
+        except PreviewUnavailable:
+            return "preview_unavailable"
         except CollectionPaused:
             return "storage_or_queue_limit"
 
@@ -140,6 +166,8 @@ def process_media(
     run: str,
     prepare: Callable[[Source], Features],
     speech: Callable[[TimedFile], Transcript],
+    *,
+    auto_dialogues: bool = False,
 ) -> str:
     prepared = run_jobs(queue, folder, "media", 1, prepare=prepare)
     if prepared:
@@ -152,7 +180,7 @@ def process_media(
     backlog = queue.db.execute(
         "SELECT count(*) FROM jobs WHERE state IN ('pending','running')"
     ).fetchone()[0]
-    backlog += waiting_for_judge(queue.db)
+    backlog += waiting_for_judge(queue.db, feed_owner=owner if auto_dialogues else None)
     # Сначала освобождаем место для заданий речи. Версию обновляем и при нулевом лимите.
     selection = select_batch(queue, owner, min(10, max(0, config.queue_limit - backlog)))
     selected = {k: selection[k] for k in ("select", "skip", "review", "invalid") if selection[k]}
@@ -172,21 +200,38 @@ def process_judge(
     run: str,
     executor: Executor,
     running: Callable[[], bool],
+    *,
+    auto_dialogues: bool = False,
 ) -> str:
     db = queue.db
+    limit = min(3, config.daily_calls) if auto_dialogues else config.daily_calls
+    if auto_dialogues and not collection_enabled(db):
+        return "manual_pause"
     if pause := queue.pause_reason("judge"):
         return pause
-    if calls(db, datetime.now(config.zone).date()) >= config.daily_calls:
+    if calls(db, datetime.now(config.zone).date()) >= limit:
         return "daily_limit"
     if current_version(db, owner) is None:
         return "waiting_preferences"
 
-    def authorize(lease: Lease) -> bool:
-        if not running():
-            return False
-        return reserve(db, datetime.now(config.zone).date(), config.daily_calls, lease)
+    feed_shows = unchecked_feed_shows(db, owner) if auto_dialogues else None
+    if feed_shows is not None and not feed_shows:
+        return "idle"
 
-    result = run_judge(queue, owner, folder, executor, model=config.model, reserve_call=authorize)
+    def authorize(lease: Lease) -> bool:
+        if not running() or (auto_dialogues and not collection_enabled(db)):
+            return False
+        return reserve(db, datetime.now(config.zone).date(), limit, lease)
+
+    result = run_judge(
+        queue,
+        owner,
+        folder,
+        executor,
+        model=config.model,
+        reserve_call=authorize,
+        feed_shows=feed_shows,
+    )
     if result["pause"]:
         return str(result["pause"])
     if result.get("daily_limit"):
@@ -202,21 +247,45 @@ def process_judge(
     return "idle"
 
 
-def _deliver(db: sqlite3.Connection, settings: Settings, folder: Path) -> str:
+def _deliver(
+    db: sqlite3.Connection,
+    settings: Settings,
+    folder: Path,
+    *,
+    auto_dialogues: bool = False,
+    model: str = MODEL,
+) -> str:
     outbox = Outbox(db, settings.owner)
     outbox.recover()
     if outbox.to_review():
         return "review_required"
     if outbox.blocked_until_ms():
         return "rate_limited"
-    sent = send_card(outbox, settings, None, folder)
+    delivery_id = None
+    if auto_dialogues:
+        if not collection_enabled(db):
+            return "manual_pause"
+        delivery_id = next_dialogue(outbox, model, settings.trial)
+        if delivery_id is None:
+            return "idle"
+    sent = send_card(outbox, settings, delivery_id, folder)
     if not sent:
         return "idle"
     return sent.state
 
 
 class Worker:
-    def __init__(self, name: str, location: Location, run: str):
+    def __init__(
+        self,
+        name: str,
+        location: Location,
+        run: str,
+        *,
+        adapt_feed: bool = False,
+        auto_dialogues: bool = False,
+    ):
+        self.auto_dialogues = auto_dialogues
+        self.adapt_feed = adapt_feed
         self.name = name
         self.location = location
         self.run = run
@@ -239,7 +308,14 @@ class Worker:
     def step(self, db: sqlite3.Connection, config: Config, running: Callable[[], bool]) -> str:
         loc = self.location
         if self.name == "collector":
-            return _collect(db, loc, config, running)
+            return _collect(
+                db,
+                loc,
+                config,
+                running,
+                adapt_feed=self.adapt_feed,
+                auto_dialogues=self.auto_dialogues,
+            )
         try:
             settings = loc.binding()
         except ValueError:
@@ -253,15 +329,31 @@ class Worker:
         if self.name == "media":
             with process_lock(loc.data / "media.lock", Busy()):
                 return process_media(
-                    queue, folder, owner, config, self.run, self.prepare, self.transcribe
+                    queue,
+                    folder,
+                    owner,
+                    config,
+                    self.run,
+                    self.prepare,
+                    self.transcribe,
+                    auto_dialogues=self.auto_dialogues,
                 )
         if self.name == "judge":
             with process_lock(loc.root / "judge.lock", Busy()):
                 return process_judge(
-                    queue, folder, owner, config, self.run, Codex(loc.root), running
+                    queue,
+                    folder,
+                    owner,
+                    config,
+                    self.run,
+                    Codex(loc.root),
+                    running,
+                    auto_dialogues=self.auto_dialogues,
                 )
         if self.name == "sender":
-            return _deliver(db, settings, folder)
+            return _deliver(
+                db, settings, folder, auto_dialogues=self.auto_dialogues, model=config.model
+            )
         if self.name == "bot":
             api = Telegram(settings.token)
             self.identity = self.identity or api.identity()

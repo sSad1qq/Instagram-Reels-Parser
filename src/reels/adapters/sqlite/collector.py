@@ -18,6 +18,7 @@ from reels.adapters.artifacts import (
 )
 from reels.adapters.sqlite.control import collection_enabled
 from reels.adapters.sqlite.database import transaction
+from reels.adapters.sqlite.events import event
 from reels.adapters.sqlite.jobs import JobQueue
 from reels.adapters.sqlite.storage import save_sample
 from reels.application.collector import Artifact, Capture, CollectionPaused, Limits, ManualPause
@@ -74,6 +75,23 @@ class CollectorStore:
             is not None
         )
 
+    def _save_show(self, session: str, capture: Capture) -> SaveResult:
+        result = save_sample(self.db, session, capture.sample)
+        feed = capture.feed
+        if feed and result in ("new_reel", "new_show", "skipped"):
+            event(
+                self.db,
+                session,
+                "feed",
+                feed.action,
+                rule_id=feed.rule_id,
+                position=capture.sample.position,
+                elapsed_ms=feed.elapsed_ms,
+                tail_ms=feed.tail_ms,
+                **{"tail_" + feed.tail: 1},
+            )
+        return result
+
     def save(
         self, session: str, capture: Capture, *, resume: bool = False
     ) -> tuple[SaveResult, int]:
@@ -84,7 +102,8 @@ class CollectorStore:
         capture.validate()
         obs = sample.observation
         if not obs:
-            return save_sample(self.db, session, sample), 0
+            with transaction(self.db):
+                return self._save_show(session, capture), 0
 
         info: list[Artifact] = []
         key = uuid4().hex
@@ -97,7 +116,7 @@ class CollectorStore:
 
         try:
             with transaction(self.db):
-                result = save_sample(self.db, session, sample)
+                result = self._save_show(session, capture)
                 if info and not self.known(obs.reel_code):
                     self._check_queue()
                     job = JobQueue(self.db).enqueue(

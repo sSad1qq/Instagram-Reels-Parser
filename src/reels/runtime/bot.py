@@ -24,16 +24,17 @@ from reels.adapters.sqlite.control import (
     take_judge_notice,
 )
 from reels.adapters.sqlite.database import open_database
+from reels.adapters.sqlite.feed import feed_status
 from reels.adapters.sqlite.feedback import Feedback
 from reels.adapters.sqlite.runtime import take_source_notice
 from reels.adapters.telegram.api import Callback, Telegram, TelegramError, TemporaryError, Update
 from reels.adapters.telegram.feedback import keyboard, parse_choice
-from reels.application.control import Command, judge_notice, reply, source_message
+from reels.application.control import Command, Status, judge_notice, reply, source_message
 from reels.application.feedback import Answer, Card, Request
 from reels.application.outbox import Review
 from reels.private import is_link, is_private, make_private
 from reels.runtime.cards import send_card_message, video_for_card
-from reels.runtime.locks import collector_active, process_lock
+from reels.runtime.locks import collector_active, lock_active, process_lock
 from reels.runtime.paths import data_root, trial_directory
 
 
@@ -195,6 +196,33 @@ def _confirm(
         _edit(api, owner, callback.message_id, answer.card)
 
 
+def _control_reply(
+    db: sqlite3.Connection,
+    data: Path,
+    command: Command,
+    status: Status,
+    trial: str | None,
+    owner: int | None,
+) -> str:
+    scheduled = lock_active(data / "runtime-run.lock") and lock_active(
+        data / "runtime-collector.lock"
+    )
+    text = reply(command, status, active=collector_active(data), trial=trial, scheduled=scheduled)
+    if command != "status" or owner is None:
+        return text
+    stats = feed_status(db, owner, 50)
+    if lock_active(data / "adaptive-feed.lock"):
+        text += "\n\nНастройка ленты по оценкам включена."
+    if lock_active(data / "auto-dialogues.lock"):
+        text += "\nАвтоотправка включена. Присылаю диалоги после проверки Codex."
+    if stats["shows"]:
+        text += (
+            f"\nИз последних {stats['shows']} показов ленты записано {stats['captured']}."
+            f"\nДоступно для оценки — {stats['available']}. Команда /review feed"
+        )
+    return text
+
+
 def poll(
     db: sqlite3.Connection,
     api: Telegram,
@@ -211,7 +239,9 @@ def poll(
     def respond(label: str, text: str, card: Card | None = None) -> None:
         # Состояние уже сохранено. При потере подтверждения не шлём второй ответ.
         video = (
-            video_for_card(db, data / "artifacts", card.code) if card and card.in_review else None
+            video_for_card(db, data / "artifacts", card.code)
+            if card and label == "review"
+            else None
         )
         try:
             number = _send(api, settings.owner, text, card, video)
@@ -295,7 +325,7 @@ def poll(
             status = process_update(db, bot_id, event.number, command, owner=settings.owner)
             if command is None or status is None:
                 continue
-            text = reply(command, status, active=collector_active(data), trial=settings.trial)
+            text = _control_reply(db, data, command, status, settings.trial, settings.owner)
             respond(command, text)
 
 
@@ -367,6 +397,4 @@ def bot(action: str, trial: str | None) -> None:
     if not (data / "reels.sqlite3").is_file():
         raise ValueError("Для управления нужна существующая база")
     with open_database(data / "reels.sqlite3") as db:
-        print(
-            reply(command, local_command(db, command), active=collector_active(data), trial=trial)
-        )
+        print(_control_reply(db, data, command, local_command(db, command), trial, None))

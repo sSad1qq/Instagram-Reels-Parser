@@ -106,8 +106,10 @@ def tick(
             config.collect_at if config.collection_enabled else (),
             config.session_size,
         )
-        slot = schedule(db, "digest", local, (config.digest_at,) if config.digest_at else ())
-        digest_state = "waiting" if config.digest_at else "disabled"
+        # Подборка из мастера не должна резервировать карточки у автоотправки.
+        digest_at = "" if permissions.auto_dialogues else config.digest_at
+        slot = schedule(db, "digest", local, (digest_at,) if digest_at else ())
+        digest_state = "waiting" if digest_at else "disabled"
         if slot:
             digest_state = _digest(db, location, config, date.fromisoformat(slot[:10]), run)
             if digest_state not in ("saved", "already_saved"):
@@ -149,13 +151,16 @@ def status(location: Location, config: Config) -> dict[str, object]:
                WHERE f.files_state IS NULL OR f.files_state != 'deleted'"""
         ).fetchone()[0]
         pending = next_session(db)
-        waiting = waiting_for_judge(db)
+        auto = lock_active(location.data / "auto-dialogues.lock")
+        waiting = waiting_for_judge(db, feed_owner=location.binding().owner if auto else None)
         return {
             "active": activity(location.data),
+            "adaptive_feed": lock_active(location.data / "adaptive-feed.lock"),
+            "auto_dialogues": auto,
             "configured": config.enabled(Permissions(True, True, True, True)),
             "timezone": config.timezone,
             "collect_at": config.collect_at,
-            "digest_at": config.digest_at,
+            "digest_at": "" if auto else config.digest_at,
             "slots": dict(db.execute("SELECT kind, slot FROM runtime_schedule")),
             "remaining": pending[2] - pending[3] if pending else 0,
             "manual_pause": not collection_enabled(db),
@@ -179,7 +184,7 @@ def status(location: Location, config: Config) -> dict[str, object]:
             "waiting_for_judge": waiting,
             "candidates": db.execute("SELECT count(*) FROM judge_candidates").fetchone()[0],
             "calls_today": calls(db, today),
-            "daily_limit": config.daily_calls,
+            "daily_limit": min(config.daily_calls, 3) if auto else config.daily_calls,
             "judge_calls": dict(
                 db.execute("SELECT outcome,count(*) FROM judge_calls GROUP BY outcome")
             ),

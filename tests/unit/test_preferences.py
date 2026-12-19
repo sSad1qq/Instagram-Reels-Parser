@@ -9,6 +9,7 @@ from reels.domain.preferences import (
     evaluate,
     exploration_index,
     interaction_guide,
+    plausible_scene,
     similarity,
 )
 
@@ -39,6 +40,10 @@ class PreferenceTests(unittest.TestCase):
 
         good = pool(True, [0.8, 0.8, 0.8, 0.1])
         bad = pool(False, [0.85, 0.68, 0.66])
+        self.assertTrue(plausible_scene((1.0, 0.0), good + bad))
+        self.assertTrue(plausible_scene((1.0, 0.0), pool(True, [0.72] * 3) + bad))
+        self.assertFalse(plausible_scene((1.0, 0.0), pool(True, [0.64] * 3) + bad))
+        self.assertTrue(plausible_scene((1.0, 0.0), good[:1] + bad))
         found = evaluate(target, good + bad)
         self.assertEqual(found.action, "select")
         self.assertEqual((found.scene_positive, found.scene_negative), (0.8, 0.73))

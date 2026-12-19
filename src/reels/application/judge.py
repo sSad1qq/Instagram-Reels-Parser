@@ -64,6 +64,7 @@ class Candidate:
     metrics: list[dict[str, object]]
     examples: list[dict[str, object]]
     guide: InteractionGuide | None = None
+    english_only: bool = False
 
     def payload(self) -> str:
         data = {
@@ -76,6 +77,10 @@ class Candidate:
         }
         if self.guide is not None:
             data["interaction_profile"] = asdict(self.guide)
+        if self.english_only:
+            if self.guide is None:
+                raise ValueError("Для отбора английской речи нужен режим общения")
+            data["spoken_language"] = "en"
         return json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
     def spec(self, capture: str, version: int, speech_job: int, model: str) -> JobSpec:

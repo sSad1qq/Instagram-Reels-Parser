@@ -7,6 +7,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import asdict
 from datetime import date
 from importlib.resources import files
 from math import sqrt
@@ -19,8 +20,9 @@ from reels.adapters.sqlite.digest import daily_digest, saved_digest
 from reels.adapters.sqlite.feedback import Feedback
 from reels.adapters.sqlite.outbox import Outbox
 from reels.adapters.sqlite.preferences import configure
+from reels.adapters.sqlite.runtime import waiting_for_judge
 from reels.application.judge import MODEL, Candidate
-from reels.application.media import FRAME_VECTOR_SIZE, pack_vector
+from reels.application.media import FRAME_VECTOR_SIZE, Segment, Transcript, pack_vector
 from reels.domain.digest import Entry, Frames, Selection, select
 from reels.runtime.bot import Settings
 from reels.runtime.digest import digest
@@ -87,6 +89,57 @@ class DigestTests(PreferenceFixture):
 
     def count(self, table: str) -> int:
         return int(self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
+
+    def test_english_gate_skips_weak_speech_before_quota_and_keeps_only_approved(self) -> None:
+        configure(self.db, self.owner, focus="english-interaction")
+        for index, code in enumerate(("Silent", "Thanks", "Other", "Talk", "Unclear"), 1):
+            self.reel(code, index)
+        self.select()
+        line = Segment(300, 1500, "How are you? I'm fine, thank you.")
+        results = iter(
+            (
+                Transcript("no_speech"),
+                Transcript("speech", (Segment(0, 100, "Thanks for watching!"),)),
+                SPEECH,
+                Transcript("speech", (line,)),
+                Transcript("speech", (line,)),
+            )
+        )
+        run_jobs(self.queue, self.store.folder, "speech", 5, speech=lambda clip: next(results))
+        client = Mock()
+        reserve = Mock(return_value=True)
+
+        def respond(candidate: Candidate, *_: object) -> bytes:
+            self.assertTrue(candidate.english_only)
+            self.assertIsNotNone(candidate.guide)
+            if candidate.reel_code == "Unclear":
+                return answer(
+                    "Unclear",
+                    decision="на проверку",
+                    interaction="unclear",
+                    adult_flirt=False,
+                    missing=["Реакция"],
+                    quotes=[],
+                )
+            return answer("Talk", interaction="dialogue", adult_flirt=False, quotes=[asdict(line)])
+
+        client.evaluate.side_effect = respond
+        self.assertEqual(waiting_for_judge(self.db), 5)
+        result = run_judge(
+            self.queue, self.owner, self.store.folder, client, limit=2, reserve_call=reserve
+        )
+        self.assertEqual(result["insufficient_speech"], 3)
+        self.assertEqual((result["подходит"], result["на проверку"]), (1, 1))
+        self.assertEqual(reserve.call_count, 2)
+        self.assertEqual(client.check_login.call_count, 2)
+        self.assertEqual(self.count("judge_calls"), 2)
+        self.assertEqual(waiting_for_judge(self.db), 0)
+        self.assertIsNone(self.feedback.current("Unclear"))
+        self.assertEqual(shows(daily_digest(self.db, self.owner, DAY)), [5])
+        self.db.execute("UPDATE judgments SET quotes='[]' WHERE decision='подходит'")
+        self.assertEqual(shows(daily_digest(self.db, self.owner, DAY)), [])
+        self.db.execute("UPDATE captures SET keep_until='2020-01-01'")
+        self.assertEqual(cleanup(self.queue, self.store.folder, 10, apply=False)["eligible"], 6)
 
     def test_interaction_verdict_rechecked_before_ranking_and_delivery(self) -> None:
         configure(self.db, self.owner, focus="interaction")

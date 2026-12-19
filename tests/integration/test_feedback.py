@@ -708,6 +708,46 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(len(self.sends), 3)
         self.assertIn("Second", self.sends[-1]["text"])
 
+    def test_review_uses_latest_known_views_for_this_reel_and_keeps_zero(self) -> None:
+        from dataclasses import replace
+        from datetime import timedelta
+
+        from reels.adapters.sqlite.storage import save_sample
+        from reels.adapters.synthetic import synthetic_observation
+        from reels.application.probe import Sample
+        from reels.domain.observation import Metric
+        from reels.domain.statistics import Details
+
+        show(self.db)
+        original = synthetic_observation()
+        for pos, code, views in (
+            (2, CODE, Metric(raw="8,815", value=8815)),
+            (3, CODE, None),  # Повтор без замера не затирает известный счётчик.
+            (4, "Other", Metric(raw="0", value=0)),
+            (5, "Missing", None),
+        ):
+            obs = replace(
+                original,
+                position=pos,
+                reel_code=code,
+                source_url=f"https://www.instagram.com/reel/{code}/",
+                views=None,
+                likes=Metric(raw="456", value=456),
+            )
+            details = Details(
+                profile_views=views,
+                views_checked_at=obs.observed_at + timedelta(seconds=pos),
+                author_index=0 if views else None,
+            )
+            save_sample(self.db, obs.session_id, Sample(pos, obs, None, details=details))
+        self.start_review(CODE, "Other", "Missing")
+        self.assertIn("Просмотры — 8 815", self.sends[0]["text"])
+        self.run_batch(click(2, self.button(self.sends[0], "Халяль"), 401))
+        self.assertIn("Просмотры — 0", self.sends[1]["text"])
+        self.run_batch(click(3, self.button(self.sends[1], "Халяль"), 402))
+        self.assertIn("Просмотры — нет данных", self.sends[2]["text"])
+        self.assertNotIn("456", self.sends[2]["text"])
+
     def test_publication_date_in_manual_review_and_link_uses_only_this_reel(self) -> None:
         show(self.db)
         show(self.db, 2)

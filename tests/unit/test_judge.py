@@ -34,6 +34,40 @@ def answer(**changes: object) -> bytes:
 
 
 class ContractTests(unittest.TestCase):
+    def test_english_focus_needs_original_spoken_words_and_visual_evidence(self) -> None:
+        focused = replace(CANDIDATE, guide=InteractionGuide(4, 3, 2, 1))
+        quote = replace(QUOTE, text="Do you like it? Yes, I do!")
+        english = replace(focused, english_only=True, speech=Transcript("speech", (quote,)))
+        self.assertNotIn("spoken_language", json.loads(focused.payload()))
+        self.assertEqual(json.loads(english.payload())["spoken_language"], "en")
+        self.assertNotEqual(
+            english.spec("key", 1, 2, "one"),
+            replace(english, english_only=False).spec("key", 1, 2, "one"),
+        )
+        for kind in ("dialogue", "exchange"):
+            raw = answer(interaction=kind, adult_flirt=False, quotes=[asdict(quote)])
+            self.assertEqual(validate(raw, english).decision, "подходит")
+            variations: tuple[dict[str, object], ...] = (
+                {"frames": []},
+                {"quotes": []},
+                {"quotes": [asdict(QUOTE)]},
+            )
+            for changes in variations:
+                with self.assertRaises(InvalidAnswer):
+                    validate(json.dumps({**json.loads(raw), **changes}).encode(), english)
+        for text in (
+            "А вы давно знакомы?",
+            "Спасибо!",
+            "Thanks for watching!",
+            "Thank you.",
+            "¿Cómo estás amigo?",
+            "hey hey hey",
+        ):
+            short = replace(quote, text=text)
+            raw = answer(interaction="dialogue", adult_flirt=False, quotes=[asdict(short)])
+            with self.subTest(text=text), self.assertRaises(InvalidAnswer):
+                validate(raw, replace(english, speech=Transcript("speech", (short,))))
+
     def test_interaction_requires_evidence_and_does_not_require_flirting(self) -> None:
         guide = InteractionGuide(4, 3, 2, 1)
         focused = replace(CANDIDATE, guide=guide)

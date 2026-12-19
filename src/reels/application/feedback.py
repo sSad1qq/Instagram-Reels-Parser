@@ -16,7 +16,7 @@ EXAMPLE_HINT = (
 
 @dataclass(frozen=True)
 class Request:
-    action: Literal["example", "reels", "history", "help"]
+    action: Literal["example", "reels", "feed", "history", "help"]
     code: str = field(default="", repr=False)
     note: str | None = field(default=None, repr=False)
     item_id: int = 0
