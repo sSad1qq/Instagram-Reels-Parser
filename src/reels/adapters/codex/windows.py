@@ -5,8 +5,9 @@ import subprocess
 from contextlib import ExitStack
 from importlib import import_module
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
+from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Any
+from uuid import uuid4
 
 from reels.application.judge import ExecutionError
 from reels.private import is_link, is_private, make_private
@@ -55,11 +56,14 @@ def _restricted(work: Path, session: Path) -> Any:
         restrict = [(security.ConvertStringSidToSid(value), 0) for value in ids]
         groups = security.GetTokenInformation(source, security.TokenGroups)
         logon = next((s for s, attrs in groups if attrs & 0xC0000000 == 0xC0000000), None)
-        if logon is not None:
-            restrict.append((logon, 0))
+        if logon is None:
+            raise ExecutionError("У сеанса Windows отсутствует идентификатор входа.")
+        restrict.append((logon, 0))
         for folder in (work, session):
-            _grant(folder, restrict[-1][0], directory=True)
-        return security.CreateRestrictedToken(source, 1, None, None, restrict)
+            _grant(folder, logon, directory=True)
+        return security.CreateRestrictedToken(
+            source, 1, None, None, restrict
+        )  # DISABLE_MAX_PRIVILEGE
     finally:
         source.Close()
 
@@ -67,7 +71,7 @@ def _restricted(work: Path, session: Path) -> Any:
 def _start(
     token: Any, args: list[str], env: dict[str, str], work: Path, startup: Any, timeout: int
 ) -> int:
-    group = job.CreateJobObject(None, None)
+    group = job.CreateJobObject(None, "Local\\Reels-Codex-" + uuid4().hex)
     try:
         kind = job.JobObjectExtendedLimitInformation
         limits = job.QueryInformationJobObject(group, kind)
@@ -141,6 +145,7 @@ def run(
         raise ExecutionError
     if not is_private(auth):
         return 1, b"", b"ERROR: not logged in"
+    stage = "профиль"
     try:
         with TemporaryDirectory(dir=work.parent) as temp:
             session = Path(temp)
@@ -148,22 +153,30 @@ def run(
             data = auth.read_bytes()
             copy = session / "auth.json"
             copy.write_bytes(data)
+            stage = "токен Windows"
             token = _restricted(work, session)
+            stage = "запуск"
             result = _execute(
                 token, args, {**env, "CODEX_HOME": temp}, work, prompt, 15 if login else 120
             )
             # Если CLI обновил авторизацию, сохраняем её без изменения прав профиля.
             if not login and not result[0] and copy.is_file() and not is_link(copy):
                 refreshed = copy.read_bytes()
-                if refreshed and refreshed != data and auth.read_bytes() == data:
-                    with NamedTemporaryFile(dir=home, delete=False) as out:
-                        path = Path(out.name)
-                        make_private(path, fd=out.fileno())
-                        out.write(refreshed)
-                    try:
+                stage = "обновление входа"
+                if (
+                    refreshed
+                    and refreshed != data
+                    and is_private(auth)
+                    and auth.read_bytes() == data
+                ):
+                    with TemporaryDirectory(dir=home) as pending:
+                        path = Path(pending) / "auth.json"
+                        with path.open("xb") as out:
+                            make_private(path, fd=out.fileno())
+                            out.write(refreshed)
                         path.replace(auth)
-                    finally:
-                        path.unlink(missing_ok=True)
             return result
-    except (OSError, ValueError, win_error):
-        raise ExecutionError from None
+    except (OSError, ValueError, win_error) as exc:
+        # Не выдаём пути и содержимое профиля в сообщениях системных функций.
+        code = getattr(exc, "winerror", None)
+        raise ExecutionError(f"Codex, {stage}, код Windows {code}") from None

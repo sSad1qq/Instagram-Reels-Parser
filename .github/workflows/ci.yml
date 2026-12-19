@@ -39,11 +39,14 @@ jobs:
       - name: Проверить процессы Windows, ACL, SQLite и мастер
         run: |
           $suites = 'windows*','setup_check','setup_web','setup_config','bot','collector','database','recovery','media*'
+          $failed = @()
           foreach ($suite in $suites) {
             & $env:REELS_PYTHON -X utf8 -I -m unittest discover -s tests -p "test_$suite.py" -v
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE) { $failed += $suite }
           }
+          if ($failed) { throw "Ошибки в тестах $failed" }
       - name: Пройти мастер в Chromium без реальных аккаунтов
+        if: success() || (failure() && env.REELS_PYTHON != '')
         env:
           REELS_BROWSER_TESTS: "1"
         run: |
