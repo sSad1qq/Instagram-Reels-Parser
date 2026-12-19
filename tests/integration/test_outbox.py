@@ -26,6 +26,7 @@ from reels.application.outbox import Delivery, Review, review_text
 from reels.application.probe import Sample
 from reels.domain.observation import Metric
 from reels.domain.statistics import Details
+from reels.runtime.cards import video_caption
 from reels.runtime.sender import send_one
 
 
@@ -159,6 +160,18 @@ class OutboxTests(unittest.TestCase):
         self.assertNotIn("12 500", card.text)
         self.assertNotIn("Лайки", card.text)
         self.assertEqual(reel_url(card.reel_code), "https://www.instagram.com/reel/Demo_01x/")
+
+    def test_publication_day_survives_video_truncation_and_repeated_show(self) -> None:
+        show(self.db, 2)
+        self.db.execute("UPDATE shows SET published_at='2025-12-29' WHERE id=1")
+        self.db.execute("UPDATE shows SET caption=? WHERE id=2", ("🌽" * 350,))
+        card = self.box.enqueue(2, "🎥" * 500, trial="test")
+        caption = video_caption(card.text)
+        self.assertIn("Опубликовано 29.12.2025\n", caption)
+        self.assertEqual(caption.count("Опубликовано"), 1)
+        self.assertLessEqual(len(caption.encode("utf-16-le")) // 2, 1024)
+        self.db.execute("UPDATE shows SET published_at='2025-12-30' WHERE id=2")
+        self.assertEqual(self.box.enqueue(2, "Повтор"), card)
 
     def test_no_card_for_skips_bad_links_or_missing_reason(self) -> None:
         save_sample(self.db, "demo", Sample(2, None, "нет показа"))

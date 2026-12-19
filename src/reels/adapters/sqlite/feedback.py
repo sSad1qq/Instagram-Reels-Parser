@@ -7,6 +7,7 @@ from typing import Literal
 
 from reels.adapters.instagram.fields import reel_code, reel_url
 from reels.adapters.sqlite.database import transaction
+from reels.adapters.sqlite.storage import publication_time
 from reels.application.feedback import (
     EXAMPLE_HINT,
     RATINGS,
@@ -19,7 +20,7 @@ from reels.application.feedback import (
     Request,
     description,
 )
-from reels.application.text import shorten, units
+from reels.application.text import publication_line, shorten, units
 
 
 def _card(row: sqlite3.Row, key: str, *, in_review: bool = False) -> Card:
@@ -178,6 +179,7 @@ class Feedback:
                 return Answer("Нет роликов для проверки. Можно прислать ссылку на Reel.")
             lines = ["Ручная оценка"]
         lines.append(f"Reel №{row['id']} · {row['reel_code']}")
+        lines.append(publication_line(publication_time(self.db, row["reel_code"])))
         if not row["has_capture"]:
             lines.append("Записи в базе пока нет. Для отбора пример ещё не используется.")
         if request.action == "reels":

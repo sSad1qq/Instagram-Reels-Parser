@@ -136,12 +136,19 @@ export function Gallery({ items, open, author }: { items: Reel[] } & Actions) {
             className="card-caption"
             onClick={() => open(r)}
             title={r.reason ?? r.caption ?? undefined}
-            dir="auto"
           >
-            {r.reason
-              ? 'Причина · ' + r.reason
-              : r.caption ||
-                (r.published ? 'Опубликовано ' + date(r.published) : 'Добавлено ' + date(r.collected))}
+            <span className="block text-xs">
+              {r.published ? (
+                <time dateTime={r.published}>Опубликовано {date(r.published)}</time>
+              ) : (
+                'Нет даты публикации'
+              )}
+            </span>
+            {(r.reason || r.caption) && (
+              <span className="block truncate mt-1" dir="auto">
+                {r.reason ? 'Причина · ' + r.reason : r.caption}
+              </span>
+            )}
           </button>
         </motion.article>
       ))}

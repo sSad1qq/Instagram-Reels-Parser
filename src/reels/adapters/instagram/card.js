@@ -50,9 +50,13 @@
     const authors = profiles.filter(a => !a.closest('h1, [data-caption], div[dir="auto"]'))
         .filter(a => a.querySelector("img") || a.innerText.trim() === a.pathname.split("/")[1])
         .map(a => a.pathname.split("/")[1]);
-    const time = shown(card, "time[datetime]").find(t => {
-        const link = t.closest("a");
-        return link && !link.search && !link.hash && canonical.includes(link.origin + link.pathname);
+    // У даты публикации может быть ссылка /p/код/, у комментария — свой путь или параметры.
+    const dates = shown(card, "time[datetime]").flatMap(t => {
+        const link = t.closest("a[href]");
+        if (!link || link.origin !== location.origin || link.search || link.hash ||
+            !t.innerText.trim() || !t.checkVisibility({opacityProperty: true})) return [];
+        const code = link.pathname.match(/^\/(?:[\w.]{1,30}\/)?(?:p|reels?)\/([\w-]+)\/?$/)?.[1];
+        return code && t.dateTime ? [[code, t.dateTime]] : [];
     });
     const caption = shown(card, 'h1, [data-caption], [role="presentation"] [role="button"] div[dir="auto"]')
         .find(n => !n.closest("a") && n.innerText.trim() && n.getBoundingClientRect().left < rect.right);
@@ -96,7 +100,7 @@
         path: location.origin + location.pathname,
         canonical, authors: Array.from(new Set(authors)),
         caption: caption?.innerText.trim().slice(0, 2200) || null,
-        published: time?.dateTime || null,
+        dates,
         views: metric(/^(views?|plays?|просмотры?|воспроизведения)$/i),
         likes: metric(/^(like|unlike|нравится|не нравится|отменить отметку .нравится.)$/i),
         comments: metric(/^(comment|comments|комментарии|комментировать|оставить комментарий)$/i),

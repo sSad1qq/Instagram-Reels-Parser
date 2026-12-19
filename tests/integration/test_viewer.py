@@ -85,6 +85,23 @@ class ViewerTests(PreferenceFixture):
         self.assertEqual([x["value"] for x in history if x["field"] == "comments"], [0, 4])
         self.assertEqual(self.client.get("/api/reels/OnlyLink").status_code, 404)
 
+    def test_publication_time_is_independent_of_collection_and_latest_show(self) -> None:
+        self.add("Main")
+        self.add("main")
+        self.db.execute("UPDATE shows SET published_at='вчера'")
+        self.db.execute(
+            """INSERT INTO detail_checks
+               (show_id, post_time, post_checked_at, pages, scrolls, elapsed_ms)
+               VALUES (1, '2025-12-31T11:35:00Z', '2026-01-01T12:01:00Z', 1, 0, 100)"""
+        )
+        later = example("repeat", "Main").sample
+        save_sample(self.db, "repeat", replace(later, published_at="2025-12-31"))
+        items = self.client.get("/api/catalog").json()["items"]
+        cards = {item["code"]: item for item in items}
+        self.assertEqual(cards["Main"]["published"], "2025-12-31T11:35:00Z")
+        self.assertNotEqual(cards["Main"]["published"], cards["Main"]["collected"])
+        self.assertIsNone(cards["main"]["published"])
+
     def test_read_only_and_refresh_after_feedback(self) -> None:
         with read_connection(self.path) as db, self.assertRaises(sqlite3.OperationalError):
             db.execute("DELETE FROM publications")

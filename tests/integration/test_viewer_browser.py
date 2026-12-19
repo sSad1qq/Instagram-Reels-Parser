@@ -60,7 +60,9 @@ class ViewerBrowserTests(PreferenceFixture):
         playwright = self.enterContext(sync_playwright())
         browser = playwright.chromium.launch()
         self.addCleanup(browser.close)
-        self.page = browser.new_page(viewport={"width": 1280, "height": 800})
+        self.page = browser.new_page(
+            viewport={"width": 1280, "height": 800}, timezone_id="America/Los_Angeles"
+        )
         self.page.set_default_timeout(6000)
         self.errors: list[str] = []
         self.page.on("pageerror", lambda e: self.errors.append(str(e)))
@@ -125,6 +127,36 @@ class ViewerBrowserTests(PreferenceFixture):
         page.locator("aside nav button").first.click()
         self.click("Обновить")
         expect(cards).to_have_count(3)
+
+    def test_publication_date_is_distinct_from_collection_in_all_views(self) -> None:
+        from playwright.sync_api import expect
+
+        # В Калифорнии точное время соответствует вечеру 29-го, календарная дата остаётся 30-м.
+        for code, stamp in (("Local", "2025-12-30"), ("Timed", "2025-12-30T06:30:00Z")):
+            sample = example("date-" + code, code).sample
+            save_sample(self.db, "date-" + code, replace(sample, published_at=stamp))
+        self.click("Обновить")
+        page = self.page
+        page.get_by_label("Сортировка").select_option("published")
+        cards = page.locator(".gallery article")
+        expect(cards.first).to_contain_text("Опубликовано 30 дек. 2025")
+        expect(cards.first).to_contain_text("Причина · Подача")
+        expect(cards.nth(1)).to_contain_text("Опубликовано 29 дек. 2025")
+        expect(cards.last).to_contain_text("Нет даты публикации")
+        cards.first.locator(".card-caption").click()
+        dates = page.locator(".dates dd")
+        expect(dates.first).to_have_text("30 дек. 2025")
+        expect(dates.nth(1)).to_have_text("1 янв. 2026, 04:00")
+        self.click("Закрыть")
+        self.click("Таблица")
+        expect(page.locator("tbody tr td:nth-last-child(2)")).to_have_text(
+            ["30 дек. 2025", "29 дек. 2025", "—"]
+        )
+        self.click("Лента")
+        page.keyboard.press("ArrowDown")
+        expect(dates.first).to_have_text("29 дек. 2025, 22:30")
+        page.keyboard.press("ArrowDown")
+        expect(dates.first).to_have_text("—")
 
     def test_arrow_immediately_after_feed_scroll_uses_visible_reel(self) -> None:
         from playwright.sync_api import expect

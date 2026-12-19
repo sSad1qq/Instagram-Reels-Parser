@@ -8,7 +8,7 @@ from time import time_ns
 from reels.adapters.instagram.fields import reel_code, reel_url
 from reels.adapters.sqlite.database import require_active, transaction
 from reels.adapters.sqlite.feedback import Feedback
-from reels.adapters.sqlite.storage import load_sample
+from reels.adapters.sqlite.storage import load_sample, publication_time
 from reels.application.outbox import (
     PAGE_SIZE,
     Decision,
@@ -72,12 +72,14 @@ class Outbox:
                 raise ValueError("Ссылка показа не соответствует публикации")
             reel_url(obs.reel_code)
             key = (self.recipient, obs.reel_code)
+            published = publication_time(self.db, obs.reel_code)
+            text = card_text(sample, reason, trial, published_at=published)
             self.db.execute(
                 """INSERT INTO deliveries
                    (recipient_id, reel_code, show_id, card_text, state, available_at_ms)
                    VALUES (?, ?, ?, ?, 'pending', ?)
                    ON CONFLICT(recipient_id, reel_code) DO NOTHING""",
-                (*key, show_id, card_text(sample, reason, trial), self.clock_ms()),
+                (*key, show_id, text, self.clock_ms()),
             )
             saved = self.db.execute(
                 "SELECT * FROM deliveries WHERE recipient_id = ? AND reel_code = ?", key
