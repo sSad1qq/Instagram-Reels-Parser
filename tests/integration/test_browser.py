@@ -194,6 +194,38 @@ class BrowserTests(unittest.TestCase):
             self.assertEqual(args[-1], LOGIN)
             self.assertFalse(any("remote-debugging" in arg for arg in args))
 
+    def test_mac_app_closes_only_its_login_process_on_exit(self) -> None:
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from reels.adapters.instagram import browser
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch("sys.platform", "darwin"),
+            patch.dict(os.environ, REELS_MAC_APP="1"),
+            patch.object(browser, "chrome_executable", return_value=browser._MAC_CHROME),
+            patch("subprocess.Popen") as launch,
+            patch("atexit.register", side_effect=lambda callback: callback) as register,
+            patch("atexit.unregister") as unregister,
+            patch("builtins.print"),
+        ):
+            profile = Path(tmp) / "chrome"
+            child = launch.return_value.__enter__.return_value
+
+            def close_app() -> int:
+                register.assert_called_once_with(child.terminate)
+                unregister.assert_not_called()
+                register.call_args.args[0]()
+                return -15
+
+            child.wait.side_effect = close_app
+            with self.assertRaises(browser.BrowserStopped):
+                browser.chrome_login(profile)
+            self.assertIn(f"--user-data-dir={profile}", launch.call_args.args[0])
+            child.terminate.assert_called_once_with()
+            unregister.assert_called_once_with(child.terminate)
+
     def test_native_chrome_preserves_mac_storage_settings(self) -> None:
         from tempfile import TemporaryDirectory
         from unittest.mock import patch
