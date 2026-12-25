@@ -62,6 +62,7 @@ def apply_interest(page: Page, snap: Snapshot, *, positive: bool, claim: Callabl
         or (positive and current.card.ai_label)
     ):
         return "skipped"
+    original_url = page.url
     handle = page.evaluate_handle(_READ, "menu")
     try:
         more = handle.as_element()
@@ -72,13 +73,18 @@ def apply_interest(page: Page, snap: Snapshot, *, positive: bool, claim: Callabl
         handle.dispose()
     menu = page.locator('[role="dialog"]:visible')
     try:
-        menu.first.wait_for(state="visible", timeout=3500)
+        opened = menu.first.element_handle(timeout=3500)
     except PlaywrightTimeout:
         return "skipped"
-    if menu.count() != 1:
-        raise BrowserStopped("Открыто неожиданное окно Instagram")
     claimed = False
     try:
+        if menu.count() != 1 or not is_feed(page.url):
+            raise BrowserStopped("Открыто неожиданное окно Instagram")
+        if menu.locator(
+            'input[type="password"]:visible, input[autocomplete="one-time-code"]:visible, '
+            'iframe[src*="captcha"]:visible'
+        ).count():
+            raise BrowserStopped("Требуется ручная проверка входа")
         # Ссылка «Перейти к публикации» независимо привязывает меню к ролику.
         menu.locator("a[href]:visible").first.wait_for(state="visible", timeout=1500)
         if not _confirmed(page, menu, code):
@@ -103,10 +109,20 @@ def apply_interest(page: Page, snap: Snapshot, *, positive: bool, claim: Callabl
     except Error:
         return "unknown" if claimed else "skipped"
     finally:
-        # Не выбираем причину отказа, жалобу или действие для всего аккаунта.
-        if menu.count() == 1 and _confirmed(page, menu, code):
-            page.keyboard.press("Escape")
-            menu.first.wait_for(state="hidden", timeout=2000)
+        # Даже без ссылки закрываем только то меню, которое открыли сами.
+        # Не трогаем форму входа и окно, заменившее меню после выбора.
+        try:
+            if (
+                page.url == original_url
+                and menu.count() == 1
+                and opened.is_visible()
+                and not menu.locator("form:visible, input:visible, iframe:visible").count()
+                and (not claimed or _confirmed(page, menu, code))
+            ):
+                page.keyboard.press("Escape")
+                menu.first.wait_for(state="hidden", timeout=2000)
+        finally:
+            opened.dispose()
 
 
 def dismiss_miss(root: Path, chrome: bool, code: str, claim: Callable[[], bool]) -> str:

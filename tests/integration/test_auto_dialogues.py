@@ -211,6 +211,34 @@ class AutoDialoguesTests(PreferenceFixture):
         self.client.evaluate.assert_called_once()
 
     @skipUnless(find_spec("playwright"), "нужен адаптер Instagram")
+    def test_browser_stop_during_miss_pauses_collection(self) -> None:
+        from reels.adapters.instagram.browser import BrowserStopped
+        from reels.adapters.sqlite.runtime import take_source_notice
+
+        self.rejected()
+        reason = "Instagram ответил HTTP 429. Проверка остановлена."
+        with patch(
+            "reels.adapters.instagram.interests.dismiss_miss", side_effect=BrowserStopped(reason)
+        ) as menu:
+            self.assertEqual(self.collect_once(), "source_paused")
+            self.assertEqual(self.store.paused(), reason)
+            self.assertEqual(take_source_notice(self.db), reason)
+            self.assertIsNone(take_source_notice(self.db))
+            self.assertFalse(Interests(self.db, self.owner).automatic("Talk", "codex"))
+            self.collect_once()
+            menu.assert_called_once()
+        self.assert_no_delivery()
+
+    @skipUnless(find_spec("playwright"), "нужен адаптер Instagram")
+    def test_pending_miss_waits_for_source_resume(self) -> None:
+        self.rejected()
+        self.store.pause("Требуется ручная проверка входа")
+        with patch("reels.adapters.instagram.interests.dismiss_miss") as menu:
+            self.assertEqual(self.collect_once(), "source_paused")
+            menu.assert_not_called()
+        self.assertIsNotNone(next_miss(self.db, "test", Config().model))
+
+    @skipUnless(find_spec("playwright"), "нужен адаптер Instagram")
     def test_missing_button_does_not_reopen_the_reel(self) -> None:
         self.rejected()
         with patch("reels.adapters.instagram.interests.dismiss_miss", return_value="skipped") as m:

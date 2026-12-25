@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from reels.adapters.codex.cli import Codex
-from reels.adapters.sqlite.collector import CollectorStore
+from reels.adapters.sqlite.collector import CollectorStore, pause_source, source_pause_reason
 from reels.adapters.sqlite.control import collection_enabled
 from reels.adapters.sqlite.dialogues import next_dialogue
 from reels.adapters.sqlite.feed import unchecked_feed_shows
@@ -111,6 +111,8 @@ def _check_miss(
         process_lock(location.root / "collector.lock", Busy()),
         process_lock(location.data / "collector.active", Busy()),
     ):
+        if source_pause_reason(db):
+            return "source_paused"
         # Отмечаем и отсутствие кнопки. Иначе сборщик открывал бы ссылку каждые пять секунд.
         event(db, run, "collector", "check_miss", job=job)
         owner = location.binding().owner
@@ -127,8 +129,9 @@ def _check_miss(
 
         try:
             outcome = dismiss_miss(location.root, config.chrome, code, claim)
-        except BrowserStopped:
-            return "miss_unavailable"
+        except BrowserStopped as exc:
+            pause_source(db, str(exc))
+            return "source_paused"
         if outcome != "skipped":
             interests.finish_auto(code, outcome)
         return "miss_" + outcome

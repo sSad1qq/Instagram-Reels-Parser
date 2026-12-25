@@ -74,11 +74,13 @@ class InstagramInterestsTests(unittest.TestCase):
         allow: bool = True,
         toast: str = "",
         changed: bool = False,
+        check_next: bool = False,
+        login_prompt: bool = False,
         expected: str = "skipped",
         clicked: str | None = None,
     ) -> None:
-        from reels.adapters.instagram.browser import FEED
-        from reels.adapters.instagram.feed import read
+        from reels.adapters.instagram.browser import FEED, BrowserStopped
+        from reels.adapters.instagram.feed import next_card, read
         from reels.adapters.instagram.interests import apply_interest
 
         body = (Path(__file__).parents[1] / "fixtures" / "feed.html").read_text(encoding="utf-8")
@@ -98,6 +100,13 @@ class InstagramInterestsTests(unittest.TestCase):
                 page.evaluate("window.actions.push('claim')")
                 return allow
 
+            if login_prompt:
+                with self.assertRaisesRegex(BrowserStopped, "проверка входа"):
+                    apply_interest(page, snap, positive=positive, claim=claim)
+                self.assertEqual(page.evaluate("window.actions"), ["menu"])
+                self.assertTrue(page.get_by_role("dialog").is_visible())
+                return
+
             result = apply_interest(page, snap, positive=positive, claim=claim)
             actions = [] if changed else ["menu"]
             if clicked is not None or not allow:
@@ -106,6 +115,8 @@ class InstagramInterestsTests(unittest.TestCase):
                 actions.append(clicked)
             self.assertEqual(page.evaluate("window.actions"), actions)
             self.assertEqual(result, expected)
+            if check_next:
+                self.assertEqual(next_card(page, snap.card).card.code, "Next")
 
     def test_exact_choice_and_matching_status_in_both_directions(self) -> None:
         for label, role, positive in (
@@ -136,11 +147,14 @@ class InstagramInterestsTests(unittest.TestCase):
     def test_link_must_identify_the_same_reel(self) -> None:
         for link in ("", '<a href="/reel/ab11/">Other</a>', LINK + '<a href="/reel/X/">X</a>'):
             with self.subTest(link=link):
-                self.check_action("<button>Interested</button>", link=link)
+                self.check_action("<button>Interested</button>", link=link, check_next=True)
         self.check_action("<button>Interested</button>", changed=True)
 
     def test_refused_claim_prevents_click(self) -> None:
         self.check_action("<button>Interested</button>", allow=False, toast=MORE)
+
+    def test_login_prompt_is_not_dismissed_as_a_menu(self) -> None:
+        self.check_action('<input type="password">', link="", login_prompt=True)
 
     def test_existing_status_is_not_a_new_confirmation(self) -> None:
         self.check_action(f'<div role="status">{MORE}</div><button>Interested</button>')
