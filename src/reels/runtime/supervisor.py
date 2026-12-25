@@ -127,7 +127,13 @@ def worker_loop(
     name: str, loc: Location, permissions: Permissions, run: str, *, once: bool = False
 ) -> str:
     worker = Worker(
-        name, loc, run, adapt_feed=permissions.adapt_feed, auto_dialogues=permissions.auto_dialogues
+        name,
+        loc,
+        run,
+        adapt_feed=permissions.adapt_feed,
+        auto_dialogues=permissions.auto_dialogues,
+        apply_interests=permissions.apply_interests,
+        reject_mismatches=permissions.reject_mismatches,
     )
     with ExitStack() as stack:
         stack.enter_context(_runtime_lock(loc.data / f"runtime-{name}.lock", Busy()))
@@ -137,7 +143,19 @@ def worker_loop(
         db = stack.enter_context(open_database(loc.database))
         if name == "collector" and permissions.adapt_feed:
             stack.enter_context(_runtime_lock(loc.data / "adaptive-feed.lock", Busy()))
-            event(db, run, name, "started", adapt_feed=1)
+            if permissions.apply_interests:
+                stack.enter_context(_runtime_lock(loc.data / "apply-interests.lock", Busy()))
+                if permissions.reject_mismatches:
+                    stack.enter_context(_runtime_lock(loc.data / "reject-mismatches.lock", Busy()))
+            event(
+                db,
+                run,
+                name,
+                "started",
+                adapt_feed=1,
+                apply_interests=int(permissions.apply_interests),
+                reject_mismatches=int(permissions.reject_mismatches),
+            )
         elif name == "sender" and permissions.auto_dialogues:
             stack.enter_context(_runtime_lock(loc.data / "auto-dialogues.lock", Busy()))
             event(db, run, name, "started", auto_dialogues=1)

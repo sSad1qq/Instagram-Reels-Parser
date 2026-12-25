@@ -12,6 +12,8 @@ from tempfile import TemporaryDirectory
 
 from reels.adapters.codex.contract import (
     ENGLISH_INSTRUCTIONS,
+    INNUENDO_INSTRUCTIONS,
+    INNUENDO_SCHEMA,
     INSTRUCTIONS,
     INTERACTION_INSTRUCTIONS,
     INTERACTION_SCHEMA,
@@ -280,7 +282,10 @@ class Codex:
                 raise ValueError("Для временных файлов Codex нужен отдельный каталог вне Git")
             make_private(work, directory=True)
             schema, instructions = SCHEMA, INSTRUCTIONS
-            if candidate.guide is not None:
+            if candidate.require_innuendo:
+                schema = INNUENDO_SCHEMA
+                instructions += INNUENDO_INSTRUCTIONS
+            elif candidate.guide is not None:
                 schema = INTERACTION_SCHEMA
                 instructions += INTERACTION_INSTRUCTIONS
                 if candidate.english_only:

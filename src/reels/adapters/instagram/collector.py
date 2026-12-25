@@ -1,10 +1,12 @@
 """Лента и отдельная ссылка используют одну проверку активной публикации."""
 
+import re
 from base64 import b64decode
 from collections.abc import Callable, Generator, Iterator
 from contextlib import ExitStack
 from dataclasses import replace
 from importlib.resources import files
+from math import isfinite
 from pathlib import Path
 from time import monotonic
 
@@ -14,8 +16,16 @@ from reels.adapters.instagram.browser import FEED, chromium, open_page
 from reels.adapters.instagram.details import collect_details
 from reels.adapters.instagram.feed import Snapshot, capture_frames, next_card, read, wait_card
 from reels.adapters.instagram.fields import reel_code
+from reels.adapters.instagram.interests import apply_interest
 from reels.adapters.instagram.playback import watch_tail
-from reels.application.collector import MAX_CLIP_BYTES, AdaptivePreview, Capture, MediaFile, Preview
+from reels.application.collector import (
+    MAX_CLIP_BYTES,
+    AdaptivePreview,
+    Capture,
+    MediaFile,
+    OwnerVote,
+    Preview,
+)
 from reels.application.probe import Sample, rejection
 from reels.domain.feed import TAIL_LIMIT, Action, FeedResult, Tail, clip_limit
 
@@ -23,6 +33,7 @@ _RECORD = files(__package__).joinpath("record.js").read_text(encoding="utf-8")
 
 _RETRYABLE = {"empty", "timeout", "encoder", "setup", "draw", "read", "no_video", "not_ready"}
 _TERMINAL = {"unsupported", "short", "denied", "too_large", "audio_unavailable"}
+_FOREIGN = "другой язык подтверждён двумя пробами"
 
 
 def _label_reason(snap: Snapshot) -> str | None:
@@ -52,8 +63,13 @@ def _same_player(current: Snapshot | str, snap: Snapshot) -> bool:
     )
 
 
-def _speech(page: Page, snap: Snapshot, preview: Preview, *, brief: bool = False) -> str | None:
-    for seconds in (3,) if brief else (3, 6):
+def _speech(
+    page: Page, snap: Snapshot, preview: Preview, *, brief: bool = False, confirm: bool = False
+) -> str | None:
+    foreign = getattr(preview, "foreign_language", None) if confirm else None
+    first: str | None = None
+    after: float | None = None
+    for seconds in (3, 6):
         current = read(page)
         if not _same_player(current, snap):
             return "смена карточки при проверке речи"
@@ -64,6 +80,7 @@ def _speech(page: Page, snap: Snapshot, preview: Preview, *, brief: bool = False
                 "seconds": seconds,
                 "maxBytes": MAX_CLIP_BYTES,
                 "previous": None,
+                "after": after,
             },
         )
         try:
@@ -79,13 +96,46 @@ def _speech(page: Page, snap: Snapshot, preview: Preview, *, brief: bool = False
             return "смена карточки при проверке речи"
         if not result.get("data") or not result.get("hasAudio"):
             return "нет звука для проверки речи"
-        language = preview.speech(b64decode(result["data"], validate=True))
+        try:
+            clip = b64decode(result["data"], validate=True)
+        except (TypeError, ValueError):
+            return "не удалось проверить речь"
+        language = preview.speech(clip)
+        if first is not None and language != "other":
+            break
         if language == "english":
             current = read(page)
             if not _same_player(current, snap):
                 return "смена карточки при проверке речи"
             return None
-        if language == "other" or span < seconds:
+        if language == "other":
+            # Вторая проба после неопределённой первой не даёт двух подтверждений.
+            if not callable(foreign) or (seconds == 6 and first is None):
+                break
+            start, end = result.get("start"), result.get("end")
+            if (
+                not snap.data.get("sourceId")
+                or result.get("issue")
+                or type(start) not in (int, float)
+                or type(end) not in (int, float)
+                or not isfinite(end)
+                or not 0 <= start <= end - 0.8
+                or (after is not None and start < after)
+            ):
+                break
+            detected = foreign(clip)
+            if (
+                not isinstance(detected, str)
+                or not re.fullmatch("[a-z]{2,3}", detected)
+                or detected in {"en", "und", "xx"}
+            ):
+                break
+            if first is not None:
+                if detected == first and _same_player(read(page), snap):
+                    return _FOREIGN
+                break
+            first, after = detected, end
+        elif brief or span < seconds:
             break
     return "английская речь не подтверждена"
 
@@ -162,10 +212,43 @@ def _adaptive_capture(
     action = adaptive.policy.choose(adaptive.vector(image))
     if action == "skip":
         return Capture(Sample(position, None, "сцена не похожа на примеры")), action
-    reason = _speech(page, snap, adaptive.preview, brief=action == "explore")
+    reason = _speech(
+        page,
+        snap,
+        adaptive.preview,
+        brief=action == "explore",
+        confirm=adaptive.dismiss is not None,
+    )
     if reason:
         return Capture(Sample(position, None, reason)), action
     return record(page, session, position, snap, clip_limit(action, seconds)), action
+
+
+def _apply_vote(page: Page, snap: Snapshot, vote: OwnerVote) -> None:
+    if vote.claim and vote.finish:
+        outcome = apply_interest(page, snap, positive=vote.positive, claim=vote.claim)
+        if outcome != "skipped":
+            vote.finish(outcome)
+
+
+def _dismiss(page: Page, snap: Snapshot, adaptive: AdaptivePreview, sample: Sample) -> None:
+    # Сходство сцены, отсутствие звука или слабая уверенность не означают отказ.
+    code = snap.card.code
+    if not adaptive.dismiss or not code or len(code) > 128 or reel_code(snap.card.url) != code:
+        return
+    if _label_reason(snap):
+        reason = "ai"
+    elif sample.reason == _FOREIGN:
+        reason = "language"
+    else:
+        return
+    if not snap.data.get("ready") or not snap.data.get("sourceId"):
+        return
+    current = read(page)
+    if isinstance(current, Snapshot) and current.data.get("ready") and _same_player(current, snap):
+        automatic = adaptive.dismiss(code, reason)
+        if automatic and automatic.positive is False:
+            _apply_vote(page, snap, automatic)
 
 
 def from_browser(
@@ -192,7 +275,20 @@ def from_browser(
         if code is not None and snap.card.code != code:
             yield Capture(Sample(position, None, "открылась другая публикация"))
             return
-        if reason := _label_reason(snap) or rejection(snap.card, snap.card):
+        invalid = rejection(snap.card, snap.card)
+        vote = (
+            adaptive.vote(snap.card.code)
+            if adaptive and adaptive.vote and snap.card.code and not invalid
+            else None
+        )
+        if vote and not (vote.positive and _label_reason(snap)):
+            # Только явные оценки. Повторный показ не создаёт захвата и задания Codex.
+            action = "approved" if vote.positive else "rejected"
+            captured = Capture(Sample(position, None, "ролик уже оценён"))
+            if vote.positive:
+                tail, tail_ms = watch_tail(page, snap, max_seconds=TAIL_LIMIT)
+            _apply_vote(page, snap, vote)
+        elif reason := _label_reason(snap) or invalid:
             captured = Capture(Sample(position, None, reason))
         elif known and snap.card.code and known(snap.card.code):
             if code is None and preview is not None:
@@ -213,6 +309,8 @@ def from_browser(
         else:
             captured = record(page, session, position, snap, seconds)
         sample = captured.sample
+        if adaptive and not vote and not invalid and not sample.observation:
+            _dismiss(page, snap, adaptive, sample)
         if obs := sample.observation:
             if reel_code(obs.source_url) != obs.reel_code or (code and obs.reel_code != code):
                 captured = Capture(Sample(position, None, "ссылка на другую публикацию"))

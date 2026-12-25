@@ -7,9 +7,11 @@ import subprocess
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from importlib.util import find_spec
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
@@ -28,7 +30,8 @@ from reels.adapters.telegram.api import Telegram, TemporaryError
 from reels.application.collector import Limits
 from reels.application.judge import Candidate, Paused
 from reels.application.media import Features, Transcript
-from reels.runtime.bot import Settings
+from reels.runtime.bot import Settings, _control_reply
+from reels.runtime.cli import main
 from reels.runtime.config import Config, Location, Permissions
 from reels.runtime.locks import process_lock
 from reels.runtime.media import run_jobs
@@ -102,6 +105,100 @@ class RuntimeTests(PreferenceFixture):
         self.assertIsNotNone(result["session"])
         self.assertIsNone(self.db.execute("SELECT 1 FROM digests").fetchone())
         self.assertEqual(self.tick(BEFORE + timedelta(hours=1), config)["digest"], "saved")
+
+    def test_reject_mismatches_requires_all_collector_flags_and_explicit_opt_in(self) -> None:
+        self.loc.config.write_text('collection_enabled=true\ncollect_at=["09:30"]')
+
+        def invoke(*args: str) -> None:
+            with patch.object(sys, "argv", ["reels", "runtime", *args, "--trial", "test"]):
+                main()
+
+        flags = ("--collect", "--adapt-feed", "--apply-interests")
+        auto = "--reject-mismatches"
+        with (
+            patch.dict(os.environ, {"REELS_HOME": str(self.home)}),
+            patch("reels.runtime.commands.signal.signal"),
+            patch("reels.runtime.commands.supervise") as run,
+            patch("reels.runtime.commands.worker_loop", return_value="idle") as worker,
+            redirect_stderr(StringIO()),
+            redirect_stdout(StringIO()),
+        ):
+            for command in (("run",), ("worker", "collector")):
+                for missing in flags:
+                    with (
+                        self.subTest(command=command, missing=missing),
+                        self.assertRaises(SystemExit) as error,
+                    ):
+                        invoke(*command, *(f for f in flags if f != missing), auto)
+                    self.assertEqual(error.exception.code, 1)
+            with self.assertRaises(SystemExit) as wrong_worker:
+                invoke("worker", "media", *flags, auto)
+            self.assertEqual(wrong_worker.exception.code, 1)
+            with self.assertRaises(SystemExit) as abbreviated:
+                invoke("run", *flags, "--reject")
+            self.assertEqual(abbreviated.exception.code, 2)
+            run.assert_not_called()
+            worker.assert_not_called()
+            invoke("run", *flags)
+            self.assertFalse(run.call_args.args[1].reject_mismatches)
+            invoke("run", *flags, auto)
+            expected = Permissions(
+                collect=True, adapt_feed=True, apply_interests=True, reject_mismatches=True
+            )
+            self.assertEqual(run.call_args.args[1], expected)
+            invoke("worker", "collector", "--once", *flags, auto)
+            self.assertEqual(worker.call_args.args[2], expected)
+
+    @unittest.skipUnless(find_spec("playwright"), "нужна зависимость probe")
+    def test_collect_forwards_mismatch_permission_only_with_full_flag(self) -> None:
+        flags = ["reels", "collect", "--trial", "test", "--adapt-feed", "--apply-interests"]
+        with (
+            patch.dict(os.environ, {"REELS_HOME": str(self.home)}),
+            patch("reels.runtime.collector.collect") as collect,
+            redirect_stderr(StringIO()),
+        ):
+            with patch.object(sys, "argv", [*flags, "--reject"]), self.assertRaises(SystemExit):
+                main()
+            collect.assert_not_called()
+            for extra in ([], ["--reject-mismatches"]):
+                with patch.object(sys, "argv", [*flags, *extra]):
+                    main()
+                self.assertEqual(collect.call_args.kwargs["reject_mismatches"], bool(extra))
+                self.assertTrue(collect.call_args.kwargs["apply_interests"])
+
+    def test_mismatch_status_and_locks_follow_collector_lifetime(self) -> None:
+        self.loc.config.write_text('collection_enabled=true\ncollect_at=["09:30"]')
+        control = local_command(self.db, "status")
+        reports: list[tuple[dict[str, object], str]] = []
+
+        def inspect(*args: object) -> str:
+            state = status(self.loc, CONFIG)
+            text = _control_reply(self.db, self.data, "status", control, "test", self.owner)
+            reports.append((state, text))
+            return "idle"
+
+        for enabled in (False, True):
+            permissions = Permissions(
+                collect=True, adapt_feed=True, apply_interests=True, reject_mismatches=enabled
+            )
+            with patch("reels.runtime.supervisor.Worker") as worker:
+                worker.return_value.step.side_effect = inspect
+                self.assertEqual(
+                    worker_loop("collector", self.loc, permissions, "test", once=True), "idle"
+                )
+                self.assertEqual(worker.call_args.kwargs["reject_mismatches"], enabled)
+            state, text = reports.pop()
+            self.assertTrue(state["apply_interests"])
+            self.assertEqual(state["reject_mismatches"], enabled)
+            self.assertEqual("«Не интересно»" in text, enabled)
+            self.assertEqual("только твои оценки" in text, not enabled)
+            self.assertFalse(status(self.loc, CONFIG)["reject_mismatches"])
+            started = recent(self.db, 3)[-1]
+            self.assertEqual(started["event"], "started")
+            self.assertEqual(
+                started["counters"],
+                {"adapt_feed": 1, "apply_interests": 1, "reject_mismatches": int(enabled)},
+            )
 
     def test_sleep_restart_new_settings_and_empty_day(self) -> None:
         self.tick(BEFORE)

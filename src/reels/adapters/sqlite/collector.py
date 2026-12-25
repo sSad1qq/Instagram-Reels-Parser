@@ -27,6 +27,18 @@ from reels.application.probe import FRAME_COUNT
 from reels.application.storage import SaveResult
 
 
+def pause_source(db: sqlite3.Connection, reason: str) -> None:
+    db.execute(
+        "INSERT INTO collector_pause VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET reason = ?",
+        (reason, reason),
+    )
+
+
+def source_pause_reason(db: sqlite3.Connection) -> str | None:
+    row = db.execute("SELECT reason FROM collector_pause WHERE id = 1").fetchone()
+    return row[0] if row else None
+
+
 class CollectorStore:
     """У процесса один писатель файлов. Блокировку держит runtime до закрытия браузера."""
 
@@ -40,14 +52,10 @@ class CollectorStore:
         return self.db.execute("SELECT 1 FROM captures WHERE id = ?", (key,)).fetchone() is not None
 
     def pause(self, reason: str) -> None:
-        self.db.execute(
-            "INSERT INTO collector_pause VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET reason = ?",
-            (reason, reason),
-        )
+        pause_source(self.db, reason)
 
     def paused(self) -> str | None:
-        row = self.db.execute("SELECT reason FROM collector_pause WHERE id = 1").fetchone()
-        return row[0] if row else None
+        return source_pause_reason(self.db)
 
     def backlog(self) -> int:
         row = self.db.execute("SELECT count(*) FROM jobs WHERE state IN ('pending', 'running')")

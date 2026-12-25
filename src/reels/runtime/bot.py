@@ -213,6 +213,15 @@ def _control_reply(
     stats = feed_status(db, owner, 50)
     if lock_active(data / "adaptive-feed.lock"):
         text += "\n\nНастройка ленты по оценкам включена."
+    if lock_active(data / "apply-interests.lock"):
+        if lock_active(data / "reject-mismatches.lock"):
+            text += (
+                "\nЕсли Instagram покажет кнопки интереса, учту твои оценки."
+                "\nВ режиме english-innuendo также нажму «Не интересно», если есть метка ИИ,"
+                " уверенно распознан другой язык или Codex подтвердил, что ролик не подходит."
+            )
+        else:
+            text += "\nЕсли Instagram покажет кнопки интереса, учту только твои оценки."
     if lock_active(data / "auto-dialogues.lock"):
         text += "\nАвтоотправка включена. Присылаю диалоги после проверки Codex."
     if stats["shows"]:

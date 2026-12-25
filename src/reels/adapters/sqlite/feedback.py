@@ -6,7 +6,7 @@ import unicodedata
 from typing import Literal
 
 from reels.adapters.instagram.fields import reel_code, reel_url
-from reels.adapters.sqlite.database import transaction
+from reels.adapters.sqlite.database import require_active, transaction
 from reels.adapters.sqlite.feed import next_feed_show
 from reels.adapters.sqlite.storage import latest_views, publication_time
 from reels.application.feedback import (
@@ -22,6 +22,11 @@ from reels.application.feedback import (
     description,
 )
 from reels.application.text import publication_line, shorten, units, views_line
+
+# Схема 15 связывает каждую оценку с записью журнала bot_updates. Для локальных
+# решений выделен отдельный канал с 17 цифрами. Telegram.__init__ допускает до 16,
+# поэтому позиция опроса любого подключённого бота остаётся прежней.
+LOCAL_FEEDBACK_SOURCE = 10**16
 
 
 def _card(row: sqlite3.Row, key: str, *, in_review: bool = False) -> Card:
@@ -59,6 +64,37 @@ class Feedback:
                 raise ValueError("Для проверки нужен подтверждённый показ Reel")
             self.add(row["reel_code"], "review")
             return str(row["reel_code"])
+
+    def reject_local(self, show_id: int) -> int:
+        """Прямой отказ владельца без запроса к Telegram, сообщения и кнопок."""
+        if type(show_id) is not int or not 0 < show_id < 2**63:
+            raise ValueError("Нужен положительный номер показа")
+        with transaction(self.db):
+            require_active(self.db)
+            code = self.request_review(show_id)
+            if not self.db.execute(
+                "SELECT 1 FROM captures WHERE show_id=? AND reel_code=?", (show_id, code)
+            ).fetchone():
+                raise ValueError("Для локальной оценки нужен исходный показ с захватом")
+            row = self.current(code)
+            assert row
+            if row["rating"] == "no":
+                return int(row["event_id"])
+            if row["rating"] is not None:
+                raise ValueError("У этого ролика уже есть другая оценка владельца")
+
+            source = self.db.execute(
+                """INSERT INTO bot_updates(bot_id, update_id, command)
+                   SELECT ?, coalesce(max(update_id), 0) + 1, 'feedback'
+                   FROM bot_updates WHERE bot_id=?""",
+                (LOCAL_FEEDBACK_SOURCE, LOCAL_FEEDBACK_SOURCE),
+            ).lastrowid
+            revision = self.db.execute(
+                "INSERT INTO feedback_events(item_id, update_row, rating) VALUES (?, ?, 'no')",
+                (row["id"], source),
+            ).lastrowid
+            assert revision
+            return revision
 
     def current(self, code: str) -> sqlite3.Row | None:
         row: sqlite3.Row | None = self.db.execute(
@@ -211,7 +247,8 @@ class Feedback:
     def _history(self, item_id: int, before: int = 0, *, short: bool = False) -> Answer:
         limit = 4 if short else 20
         rows = self.db.execute(
-            """SELECT e.id, e.rating, e.reason, r.text, datetime(b.received_at, 'unixepoch') AS time
+            """SELECT e.id, e.rating, e.reason, r.text, b.bot_id,
+                      datetime(b.received_at, 'unixepoch') AS time
                FROM feedback_events e JOIN feedback_items i ON i.id = e.item_id
                JOIN bot_updates b ON b.id = e.update_row
                LEFT JOIN feedback_reasons r ON r.event_id = e.id
@@ -228,6 +265,8 @@ class Feedback:
         for row in rows[:limit]:
             stamp = "" if short else f"{row['time']}  "
             line = stamp + description(row["rating"], row["reason"])
+            if row["bot_id"] == LOCAL_FEEDBACK_SOURCE:
+                line += " · локально"
             if row["text"]:
                 line += " · " + row["text"]
             if short and units(line) > 95:

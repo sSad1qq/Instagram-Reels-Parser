@@ -8,11 +8,13 @@ from datetime import datetime
 from pathlib import Path
 
 from reels.adapters.codex.cli import Codex
-from reels.adapters.sqlite.collector import CollectorStore
+from reels.adapters.sqlite.collector import CollectorStore, pause_source, source_pause_reason
 from reels.adapters.sqlite.control import collection_enabled
 from reels.adapters.sqlite.dialogues import next_dialogue
 from reels.adapters.sqlite.feed import unchecked_feed_shows
+from reels.adapters.sqlite.interests import Interests
 from reels.adapters.sqlite.jobs import JobQueue
+from reels.adapters.sqlite.misses import next_miss
 from reels.adapters.sqlite.outbox import Outbox
 from reels.adapters.sqlite.preferences import current_version, manual_batch, select_batch
 from reels.adapters.sqlite.runtime import (
@@ -91,6 +93,50 @@ def collect_session(
     return "completed"
 
 
+def _check_miss(
+    db: sqlite3.Connection,
+    location: Location,
+    config: Config,
+    running: Callable[[], bool],
+    run: str,
+) -> str:
+    pending = next_miss(db, run, config.model)
+    if not pending or not running() or not collection_enabled(db):
+        return "idle"
+    from reels.adapters.instagram.browser import BrowserStopped
+    from reels.adapters.instagram.interests import dismiss_miss
+
+    job, code = pending
+    with (
+        process_lock(location.root / "collector.lock", Busy()),
+        process_lock(location.data / "collector.active", Busy()),
+    ):
+        if source_pause_reason(db):
+            return "source_paused"
+        # Отмечаем и отсутствие кнопки. Иначе сборщик открывал бы ссылку каждые пять секунд.
+        event(db, run, "collector", "check_miss", job=job)
+        owner = location.binding().owner
+        interests = Interests(db, owner)
+        if not interests.automatic(code, "codex"):
+            return "miss_skipped"
+
+        def claim() -> bool:
+            return (
+                running()
+                and location.binding().owner == owner
+                and interests.claim_auto(code, "codex")
+            )
+
+        try:
+            outcome = dismiss_miss(location.root, config.chrome, code, claim)
+        except BrowserStopped as exc:
+            pause_source(db, str(exc))
+            return "source_paused"
+        if outcome != "skipped":
+            interests.finish_auto(code, outcome)
+        return "miss_" + outcome
+
+
 def _collect(
     db: sqlite3.Connection,
     location: Location,
@@ -99,9 +145,21 @@ def _collect(
     *,
     adapt_feed: bool = False,
     auto_dialogues: bool = False,
+    apply_interests: bool = False,
+    reject_mismatches: bool = False,
+    run: str = "",
 ) -> str:
     pending = next_session(db)
     if pending is None:
+        if (
+            run
+            and adapt_feed
+            and apply_interests
+            and reject_mismatches
+            and auto_dialogues
+            and not config.manual_review
+        ):
+            return _check_miss(db, location, config, running, run)
         return "idle"
     slot, session, size, offset = pending
     if slot[11:] not in config.collect_at:
@@ -131,7 +189,13 @@ def _collect(
                 known=store.known,
                 preview=None
                 if config.manual_review
-                else feed_preview(db, location, adapt_feed=adapt_feed),
+                else feed_preview(
+                    db,
+                    location,
+                    adapt_feed=adapt_feed,
+                    apply_interests=apply_interests,
+                    reject_mismatches=reject_mismatches,
+                ),
             )
             with closing(source):
 
@@ -202,6 +266,7 @@ def process_judge(
     running: Callable[[], bool],
     *,
     auto_dialogues: bool = False,
+    reject_mismatches: bool = False,
 ) -> str:
     db = queue.db
     limit = min(3, config.daily_calls) if auto_dialogues else config.daily_calls
@@ -218,10 +283,16 @@ def process_judge(
     if feed_shows is not None and not feed_shows:
         return "idle"
 
+    reserved_job = None
+
     def authorize(lease: Lease) -> bool:
+        nonlocal reserved_job
         if not running() or (auto_dialogues and not collection_enabled(db)):
             return False
-        return reserve(db, datetime.now(config.zone).date(), limit, lease)
+        if not reserve(db, datetime.now(config.zone).date(), limit, lease):
+            return False
+        reserved_job = lease.job_id
+        return True
 
     result = run_judge(
         queue,
@@ -241,6 +312,8 @@ def process_judge(
         for k, v in result.items()
         if isinstance(v, int) and k not in ("cached", "no_candidates", "pending", "running")
     }
+    if auto_dialogues and reject_mismatches and reserved_job and counts.get("мимо"):
+        counts["miss_job"] = reserved_job
     if counts:
         event(db, run, "judge", "result", **counts)
         return "processed"
@@ -283,7 +356,11 @@ class Worker:
         *,
         adapt_feed: bool = False,
         auto_dialogues: bool = False,
+        apply_interests: bool = False,
+        reject_mismatches: bool = False,
     ):
+        self.reject_mismatches = reject_mismatches and apply_interests and adapt_feed
+        self.apply_interests = apply_interests
         self.auto_dialogues = auto_dialogues
         self.adapt_feed = adapt_feed
         self.name = name
@@ -315,6 +392,9 @@ class Worker:
                 running,
                 adapt_feed=self.adapt_feed,
                 auto_dialogues=self.auto_dialogues,
+                apply_interests=self.apply_interests,
+                reject_mismatches=self.reject_mismatches,
+                run=self.run,
             )
         try:
             settings = loc.binding()
@@ -349,6 +429,7 @@ class Worker:
                     Codex(loc.root),
                     running,
                     auto_dialogues=self.auto_dialogues,
+                    reject_mismatches=self.reject_mismatches,
                 )
         if self.name == "sender":
             return _deliver(

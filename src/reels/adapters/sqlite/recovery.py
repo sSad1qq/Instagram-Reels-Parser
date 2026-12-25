@@ -14,6 +14,7 @@ from reels.adapters.sqlite.database import (
     read_database,
     transaction,
 )
+from reels.adapters.sqlite.feedback import LOCAL_FEEDBACK_SOURCE
 from reels.adapters.sqlite.jobs import JobQueue
 from reels.adapters.sqlite.outbox import Outbox
 from reels.adapters.sqlite.runtime import next_session
@@ -87,7 +88,8 @@ def summary(db: sqlite3.Connection, folder: Path) -> dict[str, object]:
     # Смещение определяется порядком фиксации, а не наибольшим номером Telegram.
     positions = db.execute(
         """SELECT update_id FROM bot_updates WHERE id IN
-           (SELECT max(id) FROM bot_updates GROUP BY bot_id) ORDER BY bot_id"""
+           (SELECT max(id) FROM bot_updates WHERE bot_id != ? GROUP BY bot_id) ORDER BY bot_id""",
+        (LOCAL_FEEDBACK_SOURCE,),
     )
     return {
         **media,
